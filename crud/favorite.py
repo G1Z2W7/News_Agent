@@ -6,7 +6,7 @@ from models.news import News
 
 
 # 检查用户是否收藏了新闻
-async def is_nesws_favorite(db: AsyncSession, user_id: int, news_id: int):
+async def is_news_favorite(db: AsyncSession, user_id: int, news_id: int):
     query = select(Favorite).where(
         Favorite.user_id == user_id,
         Favorite.news_id == news_id)

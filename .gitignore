@@ -5,6 +5,7 @@ __pycache__/
 *.pyo
 *.pyd
 .env
-.env.*
-*.sqlite3
-config
+.env*
+.sqlite3
+doc-api
+hd-api-doc

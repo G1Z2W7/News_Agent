@@ -9,7 +9,7 @@ from crud import users
 from utils.auth import get_current_user
 from utils.response import success_response
 
-router = APIRouter(prefix="/api/user", tags=["users"])
+router = APIRouter(prefix="/hd-api-doc/user", tags=["users"])
 
 @router.post("/register")
 async def register(user_data: UserRequest, db: AsyncSession = Depends(get_db)):

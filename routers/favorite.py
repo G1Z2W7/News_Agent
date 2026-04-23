@@ -8,7 +8,7 @@ from utils.auth import get_current_user
 from utils.response import success_response
 from crud import favorite
 
-router = APIRouter(prefix="/api/favorite", tags=["favorite"])
+router = APIRouter(prefix="/hd-api-doc/favorite", tags=["favorite"])
 
 @router.get("/check")
 async def check_favorite(

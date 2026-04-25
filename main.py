@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from routers import news, users, favorite, history, search_history, comment
+from routers import news, users, favorite, history, search_history, comment, notification
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -42,3 +42,5 @@ app.include_router(history.router)
 app.include_router(search_history.router)
 
 app.include_router(comment.router)
+
+app.include_router(notification.router)

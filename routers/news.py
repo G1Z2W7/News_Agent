@@ -10,7 +10,7 @@ from schemas.news import NewsListResponse, NewsDetailResponse, NewsSearchSuggest
 from utils.response import success_response
 
 #创建APIRouter实例(prefix : 路由前缀(API接口规范文档), tags : 标签)
-router=APIRouter(prefix="/hd-api-doc/news",tags=["news"])
+router=APIRouter(prefix="/api/news",tags=["news"])
 
 
 #接口实现流程

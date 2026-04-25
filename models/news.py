@@ -41,6 +41,7 @@ class News(Base):
     content:Mapped[str]=mapped_column(Text,nullable=False,comment="新闻内容")
     image:Mapped[Optional[str]]=mapped_column(String(255),comment="封面图片URL")
     author:Mapped[Optional[str]]=mapped_column(String(50),comment="作者")
+    publisher_user_id: Mapped[Optional[int]] = mapped_column(Integer,ForeignKey("user.id"),nullable=True,comment="发布者用户ID")
     category_id:Mapped[int]=mapped_column(Integer,ForeignKey("news_category.id"),nullable=False,comment="分类ID")
     views:Mapped[int]=mapped_column(Integer,default=0,nullable=False,comment="浏览量")
     publish_time:Mapped[datetime]=mapped_column(DateTime,default=datetime.now,comment="发布时间")

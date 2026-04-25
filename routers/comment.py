@@ -3,13 +3,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from config.db_conf import get_db
-from crud import comment
+from crud import comment, notification
 from models.users import User
 from schemas.comment import CommentItemResponse, CommentListResponse, CommentAddRequest
 from utils.auth import get_current_user
 from utils.response import success_response
 
-router=APIRouter(prefix="/hd-api-doc/comment", tags=["comment"])
+router=APIRouter(prefix="/api/comment", tags=["comment"])
 
 
 def build_comment_item(row, reply_count: int = 0, replies: list | None
@@ -96,6 +96,10 @@ async def add_comment(
         db:AsyncSession = Depends(get_db),
         user:User=Depends(get_current_user)
     ):
+    # 如果是回复评论，先查出父评论，后面用于通知被回复用户
+    parent_comment = None
+    if comment_data.parent_id is not None:
+        parent_comment = await comment.get_comments_by_id(db,comment_data.parent_id)
     result=await comment.create_comment(
         db,
         user.id,
@@ -104,8 +108,28 @@ async def add_comment(
         comment_data.parent_id
     )
 
+
     if not result:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,detail="添加失败")
+
+    # 一级评论：通知新闻发布者
+    if parent_comment is None:
+        await notification.create_comment_news_notification(
+            db=db,
+            sender_user=user,
+            news_id=result.news_id,
+            comment_id=result.id,
+            content=result.content
+        )
+        # 回复评论：通知被回复评论的作者
+    else:
+        await notification.create_reply_comment_notification(
+            db=db,
+            sender_user=user,
+            parent_comment=parent_comment,
+            new_comment=result,
+            content=result.content
+        )
     response_data=CommentItemResponse(
         **result.__dict__,
         username=user.username,

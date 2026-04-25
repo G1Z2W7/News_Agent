@@ -10,7 +10,7 @@ from schemas.search_history import SearchHistoryItemResponse, SearchHistoryListR
 from utils.auth import get_current_user
 from utils.response import success_response
 
-router = APIRouter(prefix="/hd-api-doc/search", tags=["search"])
+router = APIRouter(prefix="/api/search", tags=["search"])
 
 
 @router.get("/search_history")

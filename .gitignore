@@ -9,3 +9,7 @@ __pycache__/
 .sqlite3
 doc-api
 hd-api-doc
+.agents
+content-summary
+model_implement-doc
+uploads/

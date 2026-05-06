@@ -27,6 +27,16 @@ async def create_notification(
         root_comment_id:Optional[int]=None,
         content:str="",
 ):
+    stmt = select(Notification).where(
+        Notification.recipient_user_id == recipient_user_id,
+        Notification.type == type,
+        Notification.comment_id == comment_id
+    )
+    result = await db.execute(stmt)
+    exists = result.scalar_one_or_none()
+
+    if exists:
+        return exists
     notification=Notification(
         recipient_user_id=recipient_user_id,
         sender_user_id=sender_user_id,

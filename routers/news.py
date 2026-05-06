@@ -3,10 +3,19 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cache.news_cache import (
+    clear_cache_news_list,
+    clear_cache_all_news_list,
+    clear_cache_news_search_suggest,
+    clear_cache_news_search_list,
+)
 from config.db_conf import get_db
-from crud import news,news_cache
+from crud import news_cache
 from crud.news_cache import get_news_search_suggest
-from schemas.news import NewsListResponse, NewsDetailResponse, NewsSearchSuggestResponse
+from models.users import User
+from schemas.news import NewsListResponse, NewsDetailResponse, NewsSearchSuggestResponse, NewsCreateRequest, \
+    UserNewsDetailResponse, NewsUpdateRequest
+from utils.auth import get_current_user
 from utils.response import success_response
 
 #创建APIRouter实例(prefix : 路由前缀(API接口规范文档), tags : 标签)
@@ -54,6 +63,29 @@ async def get_news_list(
 
     return success_response(message="获取新闻列表成功",data=data)
 
+@router.get("/all")
+async def get_all_news(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(10, alias="pageSize", ge=1, le=100),
+        sort: Optional[str] = Query("latest"),
+        db: AsyncSession = Depends(get_db),
+):
+    if sort not in ("latest", "views"):
+        raise HTTPException(status_code=400, detail="排序参数错误")
+
+    offset = (page - 1) * page_size
+
+    news_list = await news_cache.get_all_news_list(db, offset, page_size, sort)
+    total = await news_cache.get_all_news_count(db)
+    has_more = offset + len(news_list) < total
+
+    data = NewsListResponse(
+        list=news_list,
+        total=total,
+        has_more=has_more,
+    )
+
+    return success_response(message="获取全部新闻列表成功", data=data)
 
 @router.get("/detail")
 async def get_news_detail(
@@ -61,18 +93,18 @@ async def get_news_detail(
         db: AsyncSession = Depends(get_db)):
 
     #思路：按id查询新闻，浏览量+1，获取相关新闻，响应结果
-    news_detail=await news.get_news_detail_byId(db,news_id)
+    news_detail=await news_cache.get_news_detail_byId(db,news_id)
     if not news_detail:
         raise HTTPException(status_code=404,detail="新闻不存在")
 
     #更新浏览量
-    result=await news.increase_news_views(db,news_detail.id)
+    result=await news_cache.increase_news_views(db,news_detail.id)
     if not result:
         raise HTTPException(status_code=404,detail="新闻不存在")
 
 
     #获取相关新闻
-    related_news=await news.get_related_news(db,news_detail.id,news_detail.category_id)
+    related_news=await news_cache.get_related_news(db,news_detail.id,news_detail.category_id)
     data = NewsDetailResponse(
         id=news_detail.id,
         title=news_detail.title,
@@ -135,3 +167,98 @@ async def get_news_search(
         has_more=has_more,
     )
     return success_response(message="获取新闻搜索列表成功",data=data)
+
+
+@router.post("/publish")
+async def publish_news(
+        news_data: NewsCreateRequest,
+        user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+):
+    created_news = await news_cache.create_news_by_user(db, user, news_data)
+    await clear_cache_news_list()
+    await clear_cache_all_news_list()
+    await clear_cache_news_search_suggest()
+    await clear_cache_news_search_list()
+
+    data = UserNewsDetailResponse.model_validate(created_news)
+    return success_response(message="发布新闻成功", data=data)
+
+@router.get("/my/list")
+async def get_my_news_list(
+        page: int = Query(1, ge=1),
+        page_size: int = Query(10, ge=1, le=100, alias="pageSize"),
+        category_id: Optional[int] = Query(None, alias="categoryId"),
+        keyword: Optional[str] = Query(None),
+        user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+):
+    offset = (page - 1) * page_size
+    keyword = keyword.strip() if keyword else None
+
+    news_list, total = await news_cache.get_user_news_list(
+        db=db,
+        user_id=user.id,
+        skip=offset,
+        limit=page_size,
+        category_id=category_id,
+        keyword=keyword,
+    )
+
+    has_more = offset + len(news_list) < total
+    data = NewsListResponse(
+        list=news_list,
+        total=total,
+        has_more=has_more,
+    )
+    return success_response(message="获取本人发布新闻列表成功", data=data)
+
+
+@router.get("/my/detail")
+async def get_my_news_detail(
+        news_id: int = Query(..., alias="id"),
+        user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+):
+    news_item = await news_cache.get_user_news_detail(db, user.id, news_id)
+    if not news_item:
+        raise HTTPException(status_code=404, detail="新闻不存在或无权限查看")
+
+    data = UserNewsDetailResponse.model_validate(news_item)
+    return success_response(message="获取本人发布新闻详情成功", data=data)
+
+
+@router.put("/updateMy/{news_id}")
+async def update_my_news(
+        news_id: int,
+        news_data: NewsUpdateRequest,
+        user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+):
+    updated_news = await news_cache.update_user_news(db, user, news_id, news_data)
+    if not updated_news:
+        raise HTTPException(status_code=404, detail="新闻不存在或无权限修改")
+
+    await clear_cache_news_list()
+    await clear_cache_all_news_list()
+    await clear_cache_news_search_suggest()
+    await clear_cache_news_search_list()
+    data = UserNewsDetailResponse.model_validate(updated_news)
+    return success_response(message="修改新闻成功", data=data)
+
+
+@router.delete("/deleteMy/{news_id}")
+async def delete_my_news(
+        news_id: int,
+        user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+):
+    result = await news_cache.soft_delete_user_news(db, user.id, news_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="新闻不存在或无权限删除")
+
+    await clear_cache_news_list()
+    await clear_cache_all_news_list()
+    await clear_cache_news_search_suggest()
+    await clear_cache_news_search_list()
+    return success_response(message="删除新闻成功")

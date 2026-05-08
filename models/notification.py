@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from models.base import Base
@@ -19,6 +19,12 @@ class Notification(Base):
         Index("idx_notification_comment_id", "comment_id"),
         Index("idx_notification_is_read", "is_read"),
         Index("idx_notification_created_at", "created_at"),
+        UniqueConstraint(
+            "recipient_user_id",
+            "type",
+            "biz_key",
+            name="uq_notification_recipient_type_biz_key",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True, comment="通知ID")
@@ -35,8 +41,9 @@ class Notification(Base):
         comment="发送通知用户ID",
     )
     type: Mapped[str] = mapped_column(String(30), nullable=False, comment="通知类型")
+    biz_key: Mapped[str] = mapped_column(String(100), nullable=False, comment="通知业务唯一键")
     news_id: Mapped[int] = mapped_column(Integer, ForeignKey(News.id), nullable=False, comment="新闻ID")
-    comment_id: Mapped[int] = mapped_column(Integer, ForeignKey(Comment.id), nullable=False, comment="当前评论ID")
+    comment_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey(Comment.id), nullable=True, comment="评论ID")
     target_comment_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="被回复评论ID")
     root_comment_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, comment="根评论ID")
     content: Mapped[str] = mapped_column(String(500), nullable=False, comment="通知内容")

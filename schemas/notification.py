@@ -10,7 +10,7 @@ class NotificationItemResponse(BaseModel):
     sender_user_id: int = Field(..., alias="senderUserId")
     type: str
     news_id: int = Field(..., alias="newsId")
-    comment_id: int = Field(..., alias="commentId")
+    comment_id: Optional[int] = Field(None, alias="commentId")
     target_comment_id: Optional[int] = Field(None, alias="targetCommentId")
     root_comment_id: Optional[int] = Field(None, alias="rootCommentId")
     content: str

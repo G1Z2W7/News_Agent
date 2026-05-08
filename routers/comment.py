@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Query, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
@@ -10,6 +11,8 @@ from schemas.comment import CommentItemResponse, CommentListResponse, CommentAdd
 from utils.auth import get_current_user
 from utils.response import success_response
 
+
+logger = logging.getLogger(__name__)
 router=APIRouter(prefix="/api/comment", tags=["comment"])
 
 
@@ -113,8 +116,13 @@ async def add_comment(
 
     try:
         await publish_comment_created_event(result)
-    except Exception as e:
-        print(f"发送评论事件失败: {e}")
+    except Exception:
+        logger.exception(
+            "publish comment mq event failed, commentId=%s, newsId=%s, userId=%s",
+            result.id,
+            result.news_id,
+            user.id,
+        )
 
     response_data = CommentItemResponse(
         **result.__dict__,

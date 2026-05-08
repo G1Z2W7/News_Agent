@@ -5,6 +5,12 @@ from utils.config_utils import (
     RABBITMQ_EXCHANGE,
     RABBITMQ_QUEUE,
     RABBITMQ_ROUTING_KEY,
+    RABBITMQ_FAVORITE_ROUTING_KEY,
+    RABBITMQ_RETRY_QUEUE,
+    RABBITMQ_DEAD_LETTER_QUEUE,
+    RABBITMQ_RETRY_ROUTING_KEY,
+    RABBITMQ_DEAD_LETTER_ROUTING_KEY,
+    RABBITMQ_RETRY_TTL_MS,
 )
 
 
@@ -27,11 +33,29 @@ async def setup_comment_notification_queue():
         durable=True
     )
 
-    queue = await channel.declare_queue(
+    main_queue = await channel.declare_queue(
         RABBITMQ_QUEUE,
         durable=True
     )
 
-    await queue.bind(exchange, routing_key=RABBITMQ_ROUTING_KEY)
+    retry_queue = await channel.declare_queue(
+        RABBITMQ_RETRY_QUEUE,
+        durable=True,
+        arguments={
+            "x-message-ttl": RABBITMQ_RETRY_TTL_MS,
+            "x-dead-letter-exchange": RABBITMQ_EXCHANGE,
+            "x-dead-letter-routing-key": RABBITMQ_ROUTING_KEY,
+        }
+    )
 
-    return connection, channel, exchange, queue
+    dead_letter_queue = await channel.declare_queue(
+        RABBITMQ_DEAD_LETTER_QUEUE,
+        durable=True
+    )
+
+    await main_queue.bind(exchange, routing_key=RABBITMQ_ROUTING_KEY)
+    await main_queue.bind(exchange, routing_key=RABBITMQ_FAVORITE_ROUTING_KEY)
+    await retry_queue.bind(exchange, routing_key=RABBITMQ_RETRY_ROUTING_KEY)
+    await dead_letter_queue.bind(exchange, routing_key=RABBITMQ_DEAD_LETTER_ROUTING_KEY)
+
+    return connection, channel, exchange, main_queue

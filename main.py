@@ -3,7 +3,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-
+from agent.api import router as agent_router
 from routers import news, users, favorite, history, search_history, comment, notification, upload
 from utils.exception_handlers import register_exception_handler
 
@@ -18,7 +18,8 @@ app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
 register_exception_handler(app)
 
 origins = [
-    "http://localhost:5173"
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
 ]
 
 app.add_middleware(
@@ -43,3 +44,4 @@ app.include_router(search_history.router)
 app.include_router(comment.router)
 app.include_router(notification.router)
 app.include_router(upload.router)
+app.include_router(agent_router.router)

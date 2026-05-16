@@ -190,6 +190,8 @@ class AgentDraftService:
             self,
             current_user,
             draft_id: str,
+            source_news_id: int | None = None,
+            source_news_title: str | None = None,
     ) -> AgentDraftPayload | None:
         async with AsyncSessionLocal() as db:
             draft = await get_user_agent_draft_by_draft_id(
@@ -200,6 +202,10 @@ class AgentDraftService:
             if not draft:
                 return None
 
+            if source_news_id is not None:
+                draft.source_news_id = source_news_id
+            if source_news_title:
+                draft.source_news_title = source_news_title
             draft = await set_agent_draft_status(db, draft, "published")
             return await self._build_payload(db, draft)
 

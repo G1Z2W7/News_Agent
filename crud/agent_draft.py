@@ -61,9 +61,6 @@ async def upsert_agent_draft(
         draft.content = None
         draft.image = None
         draft.category_id = None
-        draft.source_news_id = None
-        draft.source_news_title = None
-        draft.source_mode = None
 
     if "title" in patch:
         draft.title = _clean_text(patch.get("title"))

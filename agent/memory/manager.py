@@ -53,10 +53,16 @@ class AgentMemoryManager:
         if not AGENT_MEMORY_ENABLE_SUMMARY:
             return
 
-        if not self.summary_manager.should_summarize(messages):
+        last_count = await session_store.get_summarized_count(session_id)
+        new_messages = messages[last_count:]
+
+        if not self.summary_manager.should_summarize(new_messages):
             return
 
-        messages_to_summarize, recent_messages = self.summary_manager.split_messages(messages)
+        messages_to_summarize, _recent = self.summary_manager.split_messages(new_messages)
+        if not messages_to_summarize:
+            return
+
         existing_summary = await session_store.get_summary(session_id)
         new_summary = await self.summary_manager.build_summary(
             llm_provider=self.llm_provider,
@@ -64,4 +70,4 @@ class AgentMemoryManager:
             messages_to_summarize=messages_to_summarize,
         )
         await session_store.set_summary(session_id, new_summary)
-        await session_store.replace_messages(session_id, recent_messages)
+        await session_store.set_summarized_count(session_id, last_count + len(messages_to_summarize))

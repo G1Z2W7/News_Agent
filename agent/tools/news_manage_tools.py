@@ -23,7 +23,10 @@ from schemas.news import NewsUpdateRequest, UserNewsDetailResponse
 
 class NewsMyListTool(BaseAgentTool):
     name = "news.my_list"
-    description = "List the current user's published news articles."
+    description = (
+        "List only the current user's own published news articles. "
+        "Never use this for public news browsing or public category queries."
+    )
     parameters_schema = {
         "type": "object",
         "properties": {
@@ -75,7 +78,10 @@ class NewsMyListTool(BaseAgentTool):
 
 class NewsMyDetailTool(BaseAgentTool):
     name = "news.my_detail"
-    description = "Get detail of one published news article owned by the current user."
+    description = (
+        "Get detail of one published news article owned by the current user only. "
+        "Never use this for public news."
+    )
     parameters_schema = {
         "type": "object",
         "properties": {

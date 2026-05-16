@@ -7,8 +7,9 @@ from crud.agent_action import (
     create_pending_action,
     get_user_pending_action,
     mark_action_cancelled,
-    mark_action_confirmed,
+    mark_action_executing,
     mark_action_executed,
+    mark_action_failed,
 )
 from crud.agent_session import append_agent_message, get_user_agent_session_by_public_id
 from agent.runtime.agent_draft_service import AgentDraftService
@@ -80,7 +81,7 @@ class AgentActionService:
             if action.status != "pending":
                 raise ValueError("当前动作不是待确认状态，不能重复确认")
 
-            await mark_action_confirmed(db, action)
+            await mark_action_executing(db, action)
 
             tool_registry = ToolRegistry(
                 db=db,
@@ -97,37 +98,66 @@ class AgentActionService:
                 action.tool_name,
                 current_user.id,
             )
-            result = await tool.execute(arguments)
-            await mark_action_executed(db, action)
+            try:
+                result = await tool.execute(arguments)
+                await mark_action_executed(db, action, result if isinstance(result, dict) else {"result": result})
 
-            if action.tool_name in {"news.publish", "news.update_my_news"}:
-                draft_id = (arguments.get("draftId") or "").strip()
-                if draft_id:
-                    await self.draft_service.mark_draft_published_by_draft_id(
-                        current_user=current_user,
-                        draft_id=draft_id,
-                    )
+                if action.tool_name in {"news.publish", "news.update_my_news"}:
+                    draft_id = (arguments.get("draftId") or "").strip()
+                    if draft_id:
+                        news_id = result.get("newsId") if isinstance(result, dict) else None
+                        news_title = result.get("title") if isinstance(result, dict) else None
+                        await self.draft_service.mark_draft_published_by_draft_id(
+                            current_user=current_user,
+                            draft_id=draft_id,
+                            source_news_id=news_id,
+                            source_news_title=news_title,
+                        )
 
-            reply = self._build_success_reply(action.tool_name, result)
-            await append_agent_message(
-                db=db,
-                agent_session_id=action.agent_session_id,
-                role="assistant",
-                content=reply,
-            )
-            logger.info(
-                "agent_action_confirm success action_id=%s tool=%s user_id=%s",
-                action_id,
-                action.tool_name,
-                current_user.id,
-            )
-
-        return ActionDecisionResponse(
-            success=True,
-            actionId=action_id,
-            status="executed",
-            reply=reply,
-        )
+                reply = self._build_success_reply(action.tool_name, result if isinstance(result, dict) else {})
+                await append_agent_message(
+                    db=db,
+                    agent_session_id=action.agent_session_id,
+                    role="assistant",
+                    content=reply,
+                )
+                logger.info(
+                    "agent_action_confirm success action_id=%s tool=%s user_id=%s",
+                    action_id,
+                    action.tool_name,
+                    current_user.id,
+                )
+                return ActionDecisionResponse(
+                    success=True,
+                    actionId=action_id,
+                    status="executed",
+                    reply=reply,
+                    error=None,
+                )
+            except Exception as exc:
+                error_message = str(exc)
+                await mark_action_failed(db, action, error_message)
+                reply = self._build_failed_reply(action.tool_name, error_message)
+                await append_agent_message(
+                    db=db,
+                    agent_session_id=action.agent_session_id,
+                    role="assistant",
+                    content=reply,
+                )
+                logger.warning(
+                    "agent_action_confirm failed action_id=%s tool=%s user_id=%s error=%s",
+                    action_id,
+                    action.tool_name,
+                    current_user.id,
+                    error_message,
+                )
+                return ActionDecisionResponse(
+                    success=False,
+                    actionId=action_id,
+                    status="failed",
+                    reply=reply,
+                    error=error_message,
+                )
 
     async def cancel_action(
             self,
@@ -179,9 +209,18 @@ class AgentActionService:
         if tool_name == "history.clear":
             return f"已为你清空浏览历史，共处理 {result.get('deletedCount', 0)} 条记录。"
         if tool_name == "news.publish":
-            return f"已为你发布新闻《{result.get('title', '')}》，新闻 ID 为 {result.get('newsId')}。"
+            return f"已为你发布新闻《{result.get('title', '')}》。"
         if tool_name == "news.update_my_news":
-            return f"已为你更新新闻《{result.get('title', '')}》，新闻 ID 为 {result.get('newsId')}。"
+            return f"已为你更新新闻《{result.get('title', '')}》。"
         if tool_name == "news.delete_my_news":
-            return f"已为你删除新闻《{result.get('title', '')}》，新闻 ID 为 {result.get('newsId')}。"
+            return f"已为你删除新闻《{result.get('title', '')}》。"
         return "操作已执行完成。"
+
+    def _build_failed_reply(self, tool_name: str, error_message: str) -> str:
+        if tool_name == "news.publish":
+            return f"这次发布没有成功：{error_message}"
+        if tool_name == "news.update_my_news":
+            return f"这次更新没有成功：{error_message}"
+        if tool_name == "news.delete_my_news":
+            return f"这次删除没有成功：{error_message}"
+        return f"这次操作没有成功：{error_message}"

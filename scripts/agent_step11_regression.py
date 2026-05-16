@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -24,18 +25,15 @@ MSG_CANCEL = "删除这篇"  # will be used for cancel flow
 
 
 class FakeLLM:
-    """Fake LLM for integration testing without real model calls."""
+    """Fake LLM that simulates tool calling for ReAct runtime testing."""
     name = "fake-step11"
+
+    def __init__(self):
+        self._call_states: dict[str, int] = {}
+        self._pending_news_id: int | None = None
 
     async def summarize_messages(self, existing_summary, messages):
         return existing_summary or ""
-
-    async def chat(self, user_message, context_messages, tools=None, tool_results=None, memory_context=None):
-        return {
-            "type": "final",
-            "reply": "stub",
-            "intent": "chat",
-        }
 
     async def generate_news_draft(self, user_message, current_draft=None, categories=None):
         draft = current_draft or {}
@@ -52,6 +50,188 @@ class FakeLLM:
             "categoryId": draft.get("categoryId"),
             "sourceMode": draft.get("sourceMode") or "rewrite_existing",
         }
+
+    async def chat(self, user_message, context_messages, tools=None, tool_results=None, memory_context=None):
+        msg = user_message.strip()
+        msg_key = msg[:40]
+        step = self._call_states.get(msg_key, 0) + 1
+        self._call_states[msg_key] = step
+
+        # ── Load published news flow (3-step: my_list → my_detail → draft.update) ──
+        is_load = (
+            "修改我刚发布那篇" in msg
+            or ("修改" in msg and re.search(r'newsid\s*\d+', msg, re.I))
+        )
+        if is_load:
+            # Check if we have an explicit newsId to skip my_list
+            explicit_id = _extract_news_id_from_message(msg)
+            if explicit_id:
+                self._pending_news_id = explicit_id
+
+            if step == 1 and not tool_results:
+                if self._pending_news_id:
+                    # Skip my_list, go directly to my_detail
+                    return _make_tool_calls([
+                        {"name": "news.my_detail", "arguments": {"newsId": self._pending_news_id}, "id": "call_1"},
+                    ], intent="load_published_draft")
+                else:
+                    return _make_tool_calls([
+                        {"name": "news.my_list", "arguments": {"pageSize": 1}, "id": "call_1"},
+                    ], intent="load_published_draft")
+
+            # Step 2: extract news ID from my_list result → call my_detail
+            if step == 2 and self._pending_news_id is None:
+                news_id = _extract_news_id_from_tool_results(tool_results)
+                if news_id:
+                    self._pending_news_id = news_id
+                    return _make_tool_calls([
+                        {"name": "news.my_detail", "arguments": {"newsId": news_id}, "id": "call_2"},
+                    ], intent="load_published_draft")
+                return _make_final("当前没有找到已发布新闻。", "load_published_draft_failed")
+
+            # Step 3 (or step 2 with explicit id): extract from my_detail → draft.update
+            if self._pending_news_id is not None and _last_tool_name(tool_results) == "news.my_detail":
+                news_data = _extract_news_detail_from_tool_results(tool_results)
+                if news_data:
+                    if "短一点" in msg and news_data.get("title"):
+                        news_data["title"] = news_data["title"][:12]
+                    news_data["replace"] = True
+                    news_data["sourceMode"] = "rewrite_existing"
+                    return _make_tool_calls([
+                        {"name": "draft.update", "arguments": news_data, "id": "call_3"},
+                    ], intent="draft_compose")
+            return _make_final("我已经按要求调整了当前草稿。", "draft_compose")
+
+        # ── Update submit ─────────────────────────────────────────────
+        if any(kw in msg for kw in ["现在更新", "确认更新", "保存修改", "更新这篇", "提交修改"]):
+            return _make_tool_calls([
+                {"name": "news.update_my_news", "arguments": {
+                    "draftId": "fake-draft-id",
+                    "draftVersion": 0,
+                    "newsId": 0,
+                    "title": "test",
+                    "content": "test content",
+                    "categoryId": 7,
+                }, "id": "call_1"},
+            ], intent="update_submit")
+
+        # ── Delete ────────────────────────────────────────────────────
+        if any(kw in msg for kw in ["删除这篇", "删掉这篇", "删掉我刚发布", "删除我刚发布"]):
+            return _make_tool_calls([
+                {"name": "news.delete_my_news", "arguments": {
+                    "newsId": 0,
+                    "title": "test",
+                }, "id": "call_1"},
+            ], intent="delete_my_news")
+
+        # ── Publish ───────────────────────────────────────────────────
+        if any(kw in msg for kw in ["现在发布", "立即发布", "帮我发布"]):
+            return _make_tool_calls([
+                {"name": "news.publish", "arguments": {
+                    "draftId": "fake-draft-id",
+                    "draftVersion": 0,
+                    "title": "test",
+                    "content": "test content",
+                    "categoryId": 7,
+                }, "id": "call_1"},
+            ], intent="publish")
+
+        # ── Draft modification ────────────────────────────────────────
+        if any(kw in msg for kw in ["把标题改短", "标题改短", "改一下标题"]):
+            return _make_tool_calls([
+                {"name": "draft.update", "arguments": {
+                    "title": "shorter-title",
+                    "replace": False,
+                }, "id": "call_1"},
+            ], intent="draft_compose")
+
+        # ── Default: final reply ──────────────────────────────────────
+        return _make_final("stub", "chat")
+
+
+def _make_tool_calls(tool_calls: list[dict], intent: str = "chat") -> dict:
+    return {
+        "type": "tool_calls",
+        "tool_calls": tool_calls,
+        "assistant_message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": tc["id"], "type": "function",
+                 "function": {"name": tc["name"], "arguments": json.dumps(tc["arguments"], ensure_ascii=False)}}
+                for tc in tool_calls
+            ],
+        },
+        "intent": intent,
+    }
+
+
+def _make_final(reply: str, intent: str) -> dict:
+    return {"type": "final", "reply": reply, "intent": intent}
+
+
+def _extract_news_id_from_message(msg: str) -> int | None:
+    """Extract explicit newsId from message text."""
+    match = re.search(r'newsid\s*(\d+)', msg, re.I)
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def _extract_news_id_from_tool_results(tool_results) -> int | None:
+    """Extract the first news ID from news.my_list tool results."""
+    if not tool_results:
+        return None
+    for tr in tool_results:
+        try:
+            content = json.loads(tr.get("content", "{}"))
+            if content.get("success") and content.get("result", {}).get("list"):
+                items = content["result"]["list"]
+                if items:
+                    return items[0].get("id")
+        except (json.JSONDecodeError, KeyError, TypeError):
+            continue
+    return None
+
+
+def _extract_news_detail_from_tool_results(tool_results) -> dict | None:
+    """Extract full news detail from news.my_detail tool results."""
+    if not tool_results:
+        return None
+    for tr in tool_results:
+        try:
+            content = json.loads(tr.get("content", "{}"))
+            if not content.get("success"):
+                continue
+            if content.get("toolName") != "news.my_detail":
+                continue
+            result = content.get("result", {})
+            if result.get("content"):
+                return {
+                    "title": result.get("title", ""),
+                    "description": result.get("description", ""),
+                    "content": result.get("content", ""),
+                    "image": result.get("image", ""),
+                    "categoryId": result.get("categoryId", 7),
+                    "sourceNewsId": result.get("id"),
+                    "sourceNewsTitle": result.get("title", ""),
+                }
+        except (json.JSONDecodeError, KeyError, TypeError):
+            continue
+    return None
+
+
+def _last_tool_name(tool_results) -> str | None:
+    """Return the toolName of the most recent tool result."""
+    if not tool_results:
+        return None
+    for tr in reversed(tool_results):
+        try:
+            content = json.loads(tr.get("content", "{}"))
+            return content.get("toolName")
+        except (json.JSONDecodeError, KeyError, TypeError):
+            continue
+    return None
 
 
 def make_unique_title(tag: str) -> str:

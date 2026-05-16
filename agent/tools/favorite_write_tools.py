@@ -11,7 +11,7 @@ class FavoriteAddTool(BaseAgentTool):
     description = "Add a news article to the current user's favorites."
     read_only = False
     requires_confirmation = True
-    confirmation_template = "是否确认收藏新闻 ID {newsId}？"
+    confirmation_template = "是否确认收藏这篇新闻？"
     parameters_schema = {
         "type": "object",
         "properties": {
@@ -49,7 +49,7 @@ class FavoriteRemoveTool(BaseAgentTool):
     description = "Remove a news article from the current user's favorites."
     read_only = False
     requires_confirmation = True
-    confirmation_template = "是否确认取消收藏新闻 ID {newsId}？"
+    confirmation_template = "是否确认取消收藏这篇新闻？"
     parameters_schema = {
         "type": "object",
         "properties": {

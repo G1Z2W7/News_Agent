@@ -53,6 +53,7 @@ async def get_news_list(db: AsyncSession,category_id: int,skip: int = 0, limit: 
 
     stmt = (select(News)
             .where(News.category_id==category_id,News.is_deleted.is_(False))
+            .order_by(News.publish_time.desc())
             .offset(skip)
             .limit(limit))
     result=await db.execute(stmt)
@@ -149,18 +150,31 @@ async def get_news_search_suggest(db:AsyncSession,keyword:str,limit:int=10):
 
 
 #获取全部搜索结果
-async def get_news_search(db:AsyncSession,keyword:str,skip:int=0,limit:int=10,category_id:Optional[int]=None,sort:Optional[str]="latest"):
+async def get_news_search(
+        db: AsyncSession,
+        keyword: Optional[str],
+        skip: int = 0,
+        limit: int = 10,
+        category_id: Optional[int] = None,
+        sort: Optional[str] = "latest",
+):
     page = skip // limit + 1
-    cached = await get_cache_news_search_list(keyword, page, limit, category_id, sort or "latest")
+    normalized_keyword = (keyword or "").strip()
+    cached = await get_cache_news_search_list(normalized_keyword, page, limit, category_id, sort or "latest")
     if cached is not None:
         return cached["list"], cached["total"]
-    search_condition = or_(
-        News.title.like(f'%{keyword}%'),
-        News.content.like(f'%{keyword}%'),
-        News.description.like(f'%{keyword}%')
-    )
-    stmt=select(News).where(search_condition,News.is_deleted.is_(False))
-    total = select(func.count(News.id)).where(search_condition,News.is_deleted.is_(False))
+
+    stmt = select(News).where(News.is_deleted.is_(False))
+    total = select(func.count(News.id)).where(News.is_deleted.is_(False))
+
+    if normalized_keyword:
+        search_condition = or_(
+            News.title.like(f'%{normalized_keyword}%'),
+            News.content.like(f'%{normalized_keyword}%'),
+            News.description.like(f'%{normalized_keyword}%')
+        )
+        stmt = stmt.where(search_condition)
+        total = total.where(search_condition)
 
     if category_id is not None:
         stmt=stmt.where(News.category_id==category_id)
@@ -187,7 +201,7 @@ async def get_news_search(db:AsyncSession,keyword:str,skip:int=0,limit:int=10,ca
     ]
 
     await set_cache_news_search_list(
-        keyword=keyword,
+        keyword=normalized_keyword,
         page=page,
         size=limit,
         category_id=category_id,

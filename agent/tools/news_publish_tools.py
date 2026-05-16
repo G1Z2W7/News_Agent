@@ -20,7 +20,7 @@ class NewsPublishTool(BaseAgentTool):
     description = "Publish the current user's news draft."
     read_only = False
     requires_confirmation = True
-    confirmation_template = "是否确认发布新闻《{title}》到分类 ID {categoryId}？"
+    confirmation_template = "是否确认发布新闻《{title}》？"
     parameters_schema = {
         "type": "object",
         "properties": {

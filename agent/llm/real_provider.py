@@ -7,71 +7,51 @@ from openai import AsyncOpenAI
 from agent.llm.base import BaseLLMProvider
 from agent.llm.prompts import NEWS_AGENT_SYSTEM_PROMPT
 from utils.config_utils import (
-    QWEN_API_KEY,
-    QWEN_BASE_URL,
-    QWEN_MODEL,
-    AGENT_LLM_TIMEOUT_SECONDS,
-    AGENT_LLM_TEMPERATURE,
     AGENT_LLM_MAX_TOKENS,
+    AGENT_LLM_TEMPERATURE,
+    AGENT_LLM_TIMEOUT_SECONDS,
+    LLM_API_KEY,
+    LLM_BASE_URL,
+    LLM_MODEL,
 )
 
 
 class RealLLMProvider(BaseLLMProvider):
-    name = "qwen_openai_compatible"
+    name = "openai_compatible_llm"
 
     def __init__(self):
-        if not QWEN_API_KEY:
-            raise ValueError("QWEN_API_KEY is not configured")
-        if not QWEN_BASE_URL:
-            raise ValueError("QWEN_BASE_URL is not configured")
-        if not QWEN_MODEL:
-            raise ValueError("QWEN_MODEL is not configured")
+        if not LLM_API_KEY:
+            raise ValueError("LLM_API_KEY is not configured")
+        if not LLM_BASE_URL:
+            raise ValueError("LLM_BASE_URL is not configured")
+        if not LLM_MODEL:
+            raise ValueError("LLM_MODEL is not configured")
 
         self.client = AsyncOpenAI(
-            api_key=QWEN_API_KEY,
-            base_url=QWEN_BASE_URL,
+            api_key=LLM_API_KEY,
+            base_url=LLM_BASE_URL,
             timeout=AGENT_LLM_TIMEOUT_SECONDS,
         )
-        self.model = QWEN_MODEL
+        self.model = LLM_MODEL
 
     def _build_messages(
-            self,
-            user_message: str,
-            context_messages: list[dict],
-            tool_results: list[dict] | None = None,
-            memory_context: str | None = None,
+        self,
+        user_message: str,
+        context_messages: list[dict],
+        tool_results: list[dict] | None = None,
+        memory_context: str | None = None,
     ) -> list[dict]:
-        messages = [
-            {
-                "role": "system",
-                "content": NEWS_AGENT_SYSTEM_PROMPT.strip(),
-            }
-        ]
+        messages = [{"role": "system", "content": NEWS_AGENT_SYSTEM_PROMPT.strip()}]
         if memory_context:
-            messages.append(
-                {
-                    "role": "system",
-                    "content": f"[Memory Context]\n{memory_context.strip()}",
-                }
-            )
+            messages.append({"role": "system", "content": f"[Memory Context]\n{memory_context.strip()}"})
 
         for item in context_messages:
             role = item.get("role")
             content = (item.get("content") or "").strip()
             if role in {"user", "assistant"} and content:
-                messages.append(
-                    {
-                        "role": role,
-                        "content": content,
-                    }
-                )
+                messages.append({"role": role, "content": content})
 
-        messages.append(
-            {
-                "role": "user",
-                "content": user_message.strip(),
-            }
-        )
+        messages.append({"role": "user", "content": user_message.strip()})
 
         if tool_results:
             messages.extend(tool_results)
@@ -79,12 +59,12 @@ class RealLLMProvider(BaseLLMProvider):
         return messages
 
     async def chat(
-            self,
-            user_message: str,
-            context_messages: list[dict],
-            tools: list[dict] | None = None,
-            tool_results: list[dict] | None = None,
-            memory_context: str | None = None,
+        self,
+        user_message: str,
+        context_messages: list[dict],
+        tools: list[dict] | None = None,
+        tool_results: list[dict] | None = None,
+        memory_context: str | None = None,
     ) -> dict[str, Any]:
         messages = self._build_messages(
             user_message=user_message,
@@ -105,7 +85,7 @@ class RealLLMProvider(BaseLLMProvider):
         if not choice or not choice.message:
             return {
                 "type": "final",
-                "reply": "The model returned no valid content. Please try again later.",
+                "reply": "模型暂时没有返回有效内容，请稍后重试。",
                 "intent": "chat",
             }
 
@@ -137,10 +117,7 @@ class RealLLMProvider(BaseLLMProvider):
                     {
                         "id": call.id,
                         "type": "function",
-                        "function": {
-                            "name": call.function.name,
-                            "arguments": raw_arguments,
-                        },
+                        "function": {"name": call.function.name, "arguments": raw_arguments},
                     }
                 )
 
@@ -155,25 +132,17 @@ class RealLLMProvider(BaseLLMProvider):
                 "intent": "tool_call",
             }
 
-        reply = (message.content or "").strip()
-        if not reply:
-            reply = "当前模型没有返回有效内容，请稍后再试。"
-
-        return {
-            "type": "final",
-            "reply": reply,
-            "intent": "chat",
-        }
+        reply = (message.content or "").strip() or "模型暂时没有返回有效内容，请稍后重试。"
+        return {"type": "final", "reply": reply, "intent": "chat"}
 
     async def chat_stream(
-            self,
-            user_message: str,
-            context_messages: list[dict],
-            tools: list[dict] | None = None,
-            tool_results: list[dict] | None = None,
-            memory_context: str | None = None,
+        self,
+        user_message: str,
+        context_messages: list[dict],
+        tools: list[dict] | None = None,
+        tool_results: list[dict] | None = None,
+        memory_context: str | None = None,
     ):
-        """Yield (event_type, payload) tuples for SSE streaming."""
         messages = self._build_messages(
             user_message=user_message,
             context_messages=context_messages,
@@ -191,7 +160,7 @@ class RealLLMProvider(BaseLLMProvider):
         )
 
         content_buffer = ""
-        tool_call_buffers: dict[int, dict] = {}
+        tool_call_buffers: dict[int, dict[str, str]] = {}
 
         async for chunk in response:
             if not chunk.choices:
@@ -208,11 +177,7 @@ class RealLLMProvider(BaseLLMProvider):
                 for tc in delta.tool_calls:
                     idx = tc.index
                     if idx not in tool_call_buffers:
-                        tool_call_buffers[idx] = {
-                            "id": tc.id or "",
-                            "name": "",
-                            "arguments": "",
-                        }
+                        tool_call_buffers[idx] = {"id": tc.id or "", "name": "", "arguments": ""}
                     buf = tool_call_buffers[idx]
                     if tc.id:
                         buf["id"] = tc.id
@@ -225,7 +190,7 @@ class RealLLMProvider(BaseLLMProvider):
             if finish_reason == "tool_calls" and tool_call_buffers:
                 tool_calls = []
                 assistant_tool_calls = []
-                for buf in sorted(tool_call_buffers.values(), key=lambda x: int(x["id"]) if x["id"].isdigit() else 0):
+                for _idx, buf in sorted(tool_call_buffers.items(), key=lambda item: item[0]):
                     raw_arguments = buf["arguments"] or "{}"
                     try:
                         arguments = json.loads(raw_arguments)
@@ -234,62 +199,54 @@ class RealLLMProvider(BaseLLMProvider):
                         arguments = {}
                         parse_error = f"invalid tool arguments json: {raw_arguments[:120]}"
 
-                    tool_calls.append({
-                        "id": buf["id"],
-                        "name": buf["name"],
-                        "arguments": arguments,
-                        "raw_arguments": raw_arguments,
-                        "parse_error": parse_error,
-                    })
-                    assistant_tool_calls.append({
-                        "id": buf["id"],
-                        "type": "function",
-                        "function": {
+                    tool_calls.append(
+                        {
+                            "id": buf["id"],
                             "name": buf["name"],
-                            "arguments": raw_arguments,
-                        },
-                    })
+                            "arguments": arguments,
+                            "raw_arguments": raw_arguments,
+                            "parse_error": parse_error,
+                        }
+                    )
+                    assistant_tool_calls.append(
+                        {
+                            "id": buf["id"],
+                            "type": "function",
+                            "function": {"name": buf["name"], "arguments": raw_arguments},
+                        }
+                    )
 
-                yield ("final", {
-                    "type": "tool_calls",
-                    "tool_calls": tool_calls,
-                    "assistant_message": {
-                        "role": "assistant",
-                        "content": content_buffer.strip(),
-                        "tool_calls": assistant_tool_calls,
+                yield (
+                    "final",
+                    {
+                        "type": "tool_calls",
+                        "tool_calls": tool_calls,
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": content_buffer.strip(),
+                            "tool_calls": assistant_tool_calls,
+                        },
+                        "intent": "tool_call",
                     },
-                    "intent": "tool_call",
-                })
+                )
                 return
 
-        reply = content_buffer.strip()
-        if not reply:
-            reply = "当前模型没有返回有效内容，请稍后再试。"
-
-        yield ("final", {
-            "type": "final",
-            "reply": reply,
-            "intent": "chat",
-        })
+        reply = content_buffer.strip() or "模型暂时没有返回有效内容，请稍后重试。"
+        yield ("final", {"type": "final", "reply": reply, "intent": "chat"})
 
     async def summarize_messages(
-            self,
-            existing_summary: str,
-            messages: list[dict],
+        self,
+        existing_summary: str,
+        messages: list[dict],
     ) -> str:
         from agent.llm.prompts import SESSION_SUMMARY_PROMPT
 
         conversation_text = "\n".join(
-            f"{item['role']}: {item['content']}"
-            for item in messages
-            if item.get("content")
+            f"{item['role']}: {item['content']}" for item in messages if item.get("content")
         )
 
         summary_messages = [
-            {
-                "role": "system",
-                "content": SESSION_SUMMARY_PROMPT.strip(),
-            },
+            {"role": "system", "content": SESSION_SUMMARY_PROMPT.strip()},
             {
                 "role": "user",
                 "content": (
@@ -314,10 +271,10 @@ class RealLLMProvider(BaseLLMProvider):
         return choice.message.content.strip()
 
     async def generate_news_draft(
-            self,
-            user_message: str,
-            current_draft: dict | None = None,
-            categories: list[dict] | None = None,
+        self,
+        user_message: str,
+        current_draft: dict | None = None,
+        categories: list[dict] | None = None,
     ) -> dict[str, Any]:
         categories_text = json.dumps(categories or [], ensure_ascii=False)
         current_draft_text = json.dumps(current_draft or {}, ensure_ascii=False)
@@ -327,9 +284,8 @@ class RealLLMProvider(BaseLLMProvider):
                 "content": (
                     "你是一个新闻写作助手。"
                     "请根据用户要求生成或修改一份结构化新闻草稿。"
-                    "你必须只返回一个 JSON 对象，不要输出代码块，不要输出额外解释。"
-                    "JSON 字段固定为："
-                    "reply, replace, title, description, content, image, categoryId, sourceMode。"
+                    "你必须只返回一个 JSON 对象，不要输出代码块，也不要输出额外解释。"
+                    "JSON 字段固定为：reply, replace, title, description, content, image, categoryId, sourceMode。"
                     "其中 replace 为布尔值。"
                     "categoryId 必须优先从给定分类列表中选择。"
                     "如果某个字段当前无法确定，返回 null。"
@@ -343,7 +299,7 @@ class RealLLMProvider(BaseLLMProvider):
                     f"可用分类列表：\n{categories_text}\n\n"
                     f"当前草稿：\n{current_draft_text}\n\n"
                     f"用户要求：\n{user_message}\n\n"
-                    "返回 JSON。"
+                    "只返回 JSON。"
                 ),
             },
         ]
@@ -358,7 +314,7 @@ class RealLLMProvider(BaseLLMProvider):
         content = (choice.message.content or "").strip() if choice and choice.message else ""
         if not content:
             return {
-                "reply": "我没能生成有效草稿，请你补充更具体的写作要求。",
+                "reply": "我没能生成有效草稿，请补充更具体的写作要求。",
                 "replace": current_draft is None,
                 "title": current_draft.get("title") if current_draft else None,
                 "description": current_draft.get("description") if current_draft else None,
@@ -386,6 +342,115 @@ class RealLLMProvider(BaseLLMProvider):
         parsed.setdefault("sourceMode", "template_only")
         return parsed
 
+    async def plan_complex_task(
+        self,
+        user_message: str,
+        context_messages: list[dict],
+        memory_context: str | None = None,
+    ) -> dict[str, Any]:
+        conversation_text = "\n".join(
+            f"{item.get('role')}: {item.get('content')}"
+            for item in context_messages[-6:]
+            if item.get("content")
+        )
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "你是一个复杂任务规划器。"
+                    "你必须判断当前用户请求是否属于复杂任务。"
+                    "如果不是复杂任务，返回一个 JSON："
+                    '{"goal":"...","complexity":"simple","deliverable":null,"reason":"...","tasks":[]}'
+                    "如果是复杂任务，必须返回一个 JSON 对象，不要输出代码块，也不要输出额外解释。"
+                    "JSON 字段固定为：goal, complexity, deliverable, reason, tasks。"
+                    "其中 complexity 只能是 simple 或 complex。"
+                    "tasks 中每个任务字段固定为：id, type, objective, dependencies, executionMode, expectedOutput, input。"
+                    "executionMode 只能是 serial 或 parallel。"
+                    "允许的 type 只有：public_news_list, public_news_detail, public_news_batch_detail, related_news_expand, analyze_bundle, report_synthesis。"
+                    "对于“头条前五 + 相关新闻 + 报告”这类请求，优先拆成 3 到 4 个任务。"
+                    "如果用户说的是公共新闻分类，input 里优先使用 categoryName，而不是 categoryId。"
+                ),
+            }
+        ]
+        if memory_context:
+            messages.append({"role": "system", "content": f"[Memory Context]\n{memory_context.strip()}"})
+        if conversation_text:
+            messages.append({"role": "user", "content": f"最近对话上下文：\n{conversation_text}"})
+        messages.append({"role": "user", "content": f"请规划这个请求：\n{user_message}\n\n只返回 JSON。"})
+
+        response = await self.client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            temperature=0.2,
+            max_tokens=AGENT_LLM_MAX_TOKENS,
+        )
+        choice = response.choices[0] if response.choices else None
+        content = (choice.message.content or "").strip() if choice and choice.message else ""
+        parsed = self._parse_json_object(content or "")
+        if parsed:
+            return parsed
+        return {
+            "goal": user_message.strip(),
+            "complexity": "simple",
+            "deliverable": None,
+            "reason": "planner 返回内容无法解析，回退为简单任务。",
+            "tasks": [],
+        }
+
+    async def synthesize_complex_task(
+        self,
+        user_message: str,
+        goal: str,
+        artifacts: list[dict[str, Any]],
+        context_messages: list[dict] | None = None,
+        memory_context: str | None = None,
+    ) -> dict[str, Any]:
+        artifacts_text = json.dumps(artifacts, ensure_ascii=False, default=str)
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "你是一个复杂任务结果汇总助手。"
+                    "请基于给定 artifacts 输出一份面向用户的最终结果。"
+                    "你必须只返回一个 JSON 对象，不要输出代码块，也不要输出额外解释。"
+                    "JSON 字段固定为：reply, sections。"
+                    "reply 是最终给用户的完整结果。"
+                    "sections 是可选的结构化摘要数组。"
+                    "不要暴露内部 task id、tool id 或系统实现细节。"
+                ),
+            }
+        ]
+        if memory_context:
+            messages.append({"role": "system", "content": f"[Memory Context]\n{memory_context.strip()}"})
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"用户原始请求：\n{user_message}\n\n"
+                    f"任务目标：\n{goal}\n\n"
+                    f"中间产物 artifacts：\n{artifacts_text}\n\n"
+                    "请输出最终汇总 JSON。"
+                ),
+            }
+        )
+
+        response = await self.client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            temperature=0.3,
+            max_tokens=AGENT_LLM_MAX_TOKENS,
+        )
+        choice = response.choices[0] if response.choices else None
+        content = (choice.message.content or "").strip() if choice and choice.message else ""
+        parsed = self._parse_json_object(content or "")
+        if parsed:
+            parsed.setdefault("reply", "复杂任务已完成。")
+            return parsed
+        return {
+            "reply": content or "复杂任务已完成，但模型没有返回结构化汇总结果。",
+            "sections": [],
+        }
+
     def _parse_json_object(self, text: str) -> dict[str, Any] | None:
         try:
             return json.loads(text)
@@ -396,7 +461,7 @@ class RealLLMProvider(BaseLLMProvider):
         end = text.rfind("}")
         if start == -1 or end == -1 or end <= start:
             return None
-        snippet = text[start:end + 1]
+        snippet = text[start : end + 1]
         try:
             return json.loads(snippet)
         except JSONDecodeError:

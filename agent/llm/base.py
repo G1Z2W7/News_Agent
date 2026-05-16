@@ -49,3 +49,23 @@ class BaseLLMProvider(ABC):
         categories: list[dict] | None = None,
     ) -> dict[str, Any]:
         raise NotImplementedError
+
+    @abstractmethod
+    async def plan_complex_task(
+        self,
+        user_message: str,
+        context_messages: list[dict],
+        memory_context: str | None = None,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def synthesize_complex_task(
+        self,
+        user_message: str,
+        goal: str,
+        artifacts: list[dict[str, Any]],
+        context_messages: list[dict] | None = None,
+        memory_context: str | None = None,
+    ) -> dict[str, Any]:
+        raise NotImplementedError

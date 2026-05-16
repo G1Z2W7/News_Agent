@@ -32,6 +32,9 @@ class AgentSession(Base):
         comment="会话标题",
     )
     summary: Mapped[str] = mapped_column(Text, default="", nullable=False, comment="当前会话摘要")
+    summarized_message_count: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False, comment="已摘要的消息总数"
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,

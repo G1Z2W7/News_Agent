@@ -26,9 +26,10 @@ RABBITMQ_MAX_RETRY = int(os.getenv("RABBITMQ_MAX_RETRY", "3"))
 RABBITMQ_RETRY_TTL_MS = int(os.getenv("RABBITMQ_RETRY_TTL_MS", "10000"))
 
 
-QWEN_API_KEY = os.getenv("QWEN_API_KEY")
-QWEN_BASE_URL = os.getenv("QWEN_BASE_URL")
-QWEN_MODEL = os.getenv("QWEN_MODEL")
+LLM_API_KEY = os.getenv("LLM_API_KEY") or os.getenv("QWEN_API_KEY")
+LLM_BASE_URL = os.getenv("LLM_BASE_URL") or os.getenv("QWEN_BASE_URL")
+LLM_MODEL = os.getenv("LLM_MODEL") or os.getenv("QWEN_MODEL")
+AGENT_DB_ECHO = os.getenv("AGENT_DB_ECHO", "false").lower() == "true"
 
 AGENT_DEFAULT_SCENE = os.getenv("AGENT_DEFAULT_SCENE", "news_assistant")
 AGENT_MAX_CONTEXT_MESSAGES = int(os.getenv("AGENT_MAX_CONTEXT_MESSAGES", "12"))

@@ -8,7 +8,6 @@ from crud.agent_session import (
     create_agent_session,
     get_agent_session_by_public_id,
     list_agent_messages,
-    replace_agent_messages,
     update_agent_session_summary,
 )
 from agent.runtime.session_store import BaseSessionStore
@@ -69,14 +68,20 @@ class DatabaseSessionStore(BaseSessionStore):
         )
 
     async def replace_messages(self, session_id: str, messages: list[dict]):
+        pass  # deprecated: messages are no longer deleted
+
+    async def get_summarized_count(self, session_id: str) -> int:
+        session = await self._load_session(session_id)
+        return session.summarized_message_count if session else 0
+
+    async def set_summarized_count(self, session_id: str, count: int):
         session = await self._load_session(session_id)
         if not session:
-            raise ValueError("会话不存在，无法替换消息")
-        await replace_agent_messages(
-            self.db,
-            agent_session_id=session.id,
-            messages=messages,
-        )
+            raise ValueError("会话不存在，无法更新摘要计数")
+        session.summarized_message_count = count
+        from datetime import datetime
+        session.updated_at = datetime.now()
+        await self.db.commit()
 
     async def get_summary(self, session_id: str) -> str:
         session = await self._load_session(session_id)

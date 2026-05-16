@@ -21,6 +21,7 @@ class BaseSessionStore(ABC):
 
     @abstractmethod
     async def replace_messages(self, session_id: str, messages: list[dict]):
+        """Deprecated: messages are no longer deleted. Kept for interface compatibility."""
         raise NotImplementedError
 
     @abstractmethod
@@ -31,11 +32,20 @@ class BaseSessionStore(ABC):
     async def set_summary(self, session_id: str, summary: str):
         raise NotImplementedError
 
+    @abstractmethod
+    async def get_summarized_count(self, session_id: str) -> int:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def set_summarized_count(self, session_id: str, count: int):
+        raise NotImplementedError
+
 
 class InMemorySessionStore(BaseSessionStore):
     def __init__(self):
         self._messages: dict[str, list[dict]] = {}
         self._summaries: dict[str, str] = {}
+        self._summarized_counts: dict[str, int] = {}
 
     async def create_session(self) -> str:
         session_id = uuid4().hex
@@ -71,3 +81,9 @@ class InMemorySessionStore(BaseSessionStore):
 
     async def set_summary(self, session_id: str, summary: str):
         self._summaries[session_id] = summary
+
+    async def get_summarized_count(self, session_id: str) -> int:
+        return self._summarized_counts.get(session_id, 0)
+
+    async def set_summarized_count(self, session_id: str, count: int):
+        self._summarized_counts[session_id] = count

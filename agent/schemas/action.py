@@ -16,5 +16,6 @@ class ActionDecisionResponse(BaseModel):
     action_id: str = Field(..., alias="actionId")
     status: str
     reply: str
+    error: str | None = None
 
     model_config = ConfigDict(populate_by_name=True)

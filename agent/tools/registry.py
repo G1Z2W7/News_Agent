@@ -7,7 +7,9 @@ from agent.tools.history_tools import HistoryListTool
 from agent.tools.history_write_tools import HistoryClearTool
 from agent.tools.news_tools import (
     NewsGetCategoriesTool,
+    NewsBatchGetDetailTool,
     NewsGetDetailTool,
+    NewsListTool,
     NewsSearchTool,
 )
 from agent.tools.news_publish_tools import NewsPublishTool
@@ -30,8 +32,10 @@ class ToolRegistry:
         self._register_user_tools()
 
     def _register_public_tools(self):
+        self.tools["news.list"] = NewsListTool(self.db)
         self.tools["news.search"] = NewsSearchTool(self.db)
         self.tools["news.get_detail"] = NewsGetDetailTool(self.db)
+        self.tools["news.batch_get_detail"] = NewsBatchGetDetailTool(self.db)
         self.tools["news.get_categories"] = NewsGetCategoriesTool(self.db)
 
     def _register_user_tools(self):

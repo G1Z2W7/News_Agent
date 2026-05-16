@@ -63,6 +63,20 @@ async def mark_action_confirmed(
     return action
 
 
+async def mark_action_executing(
+        db: AsyncSession,
+        action: AgentPendingAction,
+) -> AgentPendingAction:
+    now = datetime.now()
+    action.status = "executing"
+    action.confirmed_at = now
+    action.executing_at = now
+    action.error_message = None
+    await db.commit()
+    await db.refresh(action)
+    return action
+
+
 async def mark_action_cancelled(
         db: AsyncSession,
         action: AgentPendingAction,
@@ -77,9 +91,27 @@ async def mark_action_cancelled(
 async def mark_action_executed(
         db: AsyncSession,
         action: AgentPendingAction,
+        result: dict | None = None,
 ) -> AgentPendingAction:
     action.status = "executed"
     action.executed_at = datetime.now()
+    action.error_message = None
+    action.execution_result_json = json.dumps(result, ensure_ascii=False, default=str) if result is not None else None
+    await db.commit()
+    await db.refresh(action)
+    return action
+
+
+async def mark_action_failed(
+        db: AsyncSession,
+        action: AgentPendingAction,
+        error_message: str,
+        result: dict | None = None,
+) -> AgentPendingAction:
+    action.status = "failed"
+    action.failed_at = datetime.now()
+    action.error_message = error_message[:4000]
+    action.execution_result_json = json.dumps(result, ensure_ascii=False, default=str) if result is not None else None
     await db.commit()
     await db.refresh(action)
     return action

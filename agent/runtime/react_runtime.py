@@ -3,7 +3,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent.runtime.tool_executor import ToolExecutor
+from agent.runtime.tool_executor import ToolExecutor, ToolExecutionLogContext
 from utils.config_utils import (
     AGENT_REACT_MAX_STEPS,
     AGENT_REACT_MAX_TOOL_CALLS_PER_STEP,
@@ -30,11 +30,20 @@ class ReActRuntime:
         self.max_steps = AGENT_REACT_MAX_STEPS
         self.max_tool_calls_per_step = AGENT_REACT_MAX_TOOL_CALLS_PER_STEP
 
+    @staticmethod
+    def _append_stream_text(buffer: list[str], content: str) -> None:
+        if content:
+            buffer.append(content)
+
     async def run(
             self,
             user_message: str,
             context_messages: list[dict],
             memory_context: str | None = None,
+            run_id: str | None = None,
+            session_id: str | None = None,
+            user_id: int | None = None,
+            message_preview: str | None = None,
     ) -> ReActRunResult:
         tool_debug_records: list[dict[str, Any]] = []
         accumulated_tool_messages: list[dict[str, Any]] = []
@@ -83,7 +92,18 @@ class ReActRuntime:
 
             exec_start = time.monotonic()
             _observations, llm_tool_messages, step_debug_records, pending_confirmation = (
-                await self.tool_executor.execute_tool_calls(tool_calls)
+                await self.tool_executor.execute_tool_calls(
+                    tool_calls,
+                    log_context=ToolExecutionLogContext(
+                        session_id=session_id or "",
+                        user_id=user_id,
+                        run_id=run_id or "",
+                        step_no=step,
+                        llm_intent=llm_result.get("intent"),
+                        provider=self.llm_provider.name,
+                        message_preview=message_preview,
+                    ) if run_id and session_id else None,
+                )
             )
             exec_ms = int((time.monotonic() - exec_start) * 1000)
             tool_debug_records.extend(step_debug_records)
@@ -131,6 +151,10 @@ class ReActRuntime:
             user_message: str,
             context_messages: list[dict],
             memory_context: str | None = None,
+            run_id: str | None = None,
+            session_id: str | None = None,
+            user_id: int | None = None,
+            message_preview: str | None = None,
     ):
         """Run ReAct loop and yield SSE-ready event tuples.
 
@@ -140,30 +164,48 @@ class ReActRuntime:
         """
         tool_debug_records: list[dict[str, Any]] = []
         accumulated_tool_messages: list[dict[str, Any]] = []
+        streamed_reply_parts: list[str] = []
 
         for step in range(1, self.max_steps + 1):
             step_start = time.monotonic()
-            llm_result = await self.llm_provider.chat(
+            llm_result = None
+            async for event_type, payload in self.llm_provider.chat_stream(
                 user_message=user_message,
                 context_messages=context_messages,
                 tools=self.tool_registry.get_openai_tools(),
                 tool_results=accumulated_tool_messages or None,
                 memory_context=memory_context,
-            )
+            ):
+                if event_type == "delta":
+                    content = payload.get("content", "")
+                    self._append_stream_text(streamed_reply_parts, content)
+                    yield ("delta", {"content": content})
+                    continue
+                if event_type == "final":
+                    llm_result = payload
+
             step_llm_ms = int((time.monotonic() - step_start) * 1000)
+            if llm_result is None:
+                logger.warning("react_stream step=%d type=missing_final elapsed_ms=%d", step, step_llm_ms)
+                reply = "模型流式返回不完整，请稍后再试。"
+                self._append_stream_text(streamed_reply_parts, reply)
+                yield ("delta", {"content": reply})
+                yield ("final_result", ReActRunResult(
+                    reply="".join(streamed_reply_parts),
+                    intent="react_stream_error",
+                    tool_debug_records=tool_debug_records,
+                    steps=step,
+                ))
+                return
 
             if llm_result["type"] == "final":
+                final_reply = "".join(streamed_reply_parts) or llm_result.get("reply", "")
                 logger.info(
                     "react_stream step=%d type=final intent=%s elapsed_ms=%d",
                     step, llm_result["intent"], step_llm_ms,
                 )
-                # Stream the final reply text
-                full_reply = llm_result["reply"]
-                chunk_size = 10
-                for i in range(0, len(full_reply), chunk_size):
-                    yield ("delta", {"content": full_reply[i:i + chunk_size]})
                 yield ("final_result", ReActRunResult(
-                    reply=full_reply,
+                    reply=final_reply,
                     intent=llm_result["intent"],
                     tool_debug_records=tool_debug_records,
                     steps=step,
@@ -174,10 +216,10 @@ class ReActRuntime:
             if not tool_calls:
                 logger.warning("react_stream step=%d type=empty_tool_calls elapsed_ms=%d", step, step_llm_ms)
                 reply = "模型没有返回最终答案，也没有给出可执行工具调用。"
-                for i in range(0, len(reply), 10):
-                    yield ("delta", {"content": reply[i:i + 10]})
+                self._append_stream_text(streamed_reply_parts, reply)
+                yield ("delta", {"content": reply})
                 yield ("final_result", ReActRunResult(
-                    reply=reply,
+                    reply="".join(streamed_reply_parts),
                     intent="react_error",
                     tool_debug_records=tool_debug_records,
                     steps=step,
@@ -195,7 +237,18 @@ class ReActRuntime:
 
             exec_start = time.monotonic()
             _observations, llm_tool_messages, step_debug_records, pending_confirmation = (
-                await self.tool_executor.execute_tool_calls(tool_calls)
+                await self.tool_executor.execute_tool_calls(
+                    tool_calls,
+                    log_context=ToolExecutionLogContext(
+                        session_id=session_id or "",
+                        user_id=user_id,
+                        run_id=run_id or "",
+                        step_no=step,
+                        llm_intent=llm_result.get("intent"),
+                        provider=self.llm_provider.name,
+                        message_preview=message_preview,
+                    ) if run_id and session_id else None,
+                )
             )
             exec_ms = int((time.monotonic() - exec_start) * 1000)
             tool_debug_records.extend(step_debug_records)
@@ -213,10 +266,10 @@ class ReActRuntime:
                     step, pending_confirmation["toolName"],
                 )
                 reply = "我准备为你执行一个需要确认的操作，请先确认。"
-                for i in range(0, len(reply), 10):
-                    yield ("delta", {"content": reply[i:i + 10]})
+                self._append_stream_text(streamed_reply_parts, reply)
+                yield ("delta", {"content": reply})
                 yield ("final_result", ReActRunResult(
-                    reply=reply,
+                    reply="".join(streamed_reply_parts),
                     intent="pending_confirmation",
                     tool_debug_records=tool_debug_records,
                     steps=step,
@@ -231,10 +284,10 @@ class ReActRuntime:
 
         logger.warning("react_stream max_steps=%d reached", self.max_steps)
         reply = "已达到最大推理步数限制，当前停止执行。你可以缩小问题范围后重试。"
-        for i in range(0, len(reply), 10):
-            yield ("delta", {"content": reply[i:i + 10]})
+        self._append_stream_text(streamed_reply_parts, reply)
+        yield ("delta", {"content": reply})
         yield ("final_result", ReActRunResult(
-            reply=reply,
+            reply="".join(streamed_reply_parts),
             intent="react_max_steps",
             tool_debug_records=tool_debug_records,
             steps=self.max_steps,

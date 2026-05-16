@@ -229,7 +229,7 @@ async def confirm_agent_action(
         raise HTTPException(status_code=500, detail="确认执行失败")
 
     return success_response(
-        message="确认执行成功",
+        message="确认执行成功" if result.success else "确认执行失败",
         data=result,
     )
 

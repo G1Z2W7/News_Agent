@@ -41,6 +41,8 @@ class DraftUpdateTool(BaseAgentTool):
             "content": {"type": "string"},
             "image": {"type": "string"},
             "categoryId": {"type": "integer"},
+            "sourceNewsId": {"type": "integer"},
+            "sourceNewsTitle": {"type": "string"},
             "sourceMode": {
                 "type": "string",
                 "enum": ["user_material", "rewrite_existing", "template_only"],
@@ -62,7 +64,7 @@ class DraftUpdateTool(BaseAgentTool):
         replace = bool(arguments.get("replace", False))
         patch = {
             key: arguments.get(key)
-            for key in ["title", "description", "content", "image", "categoryId", "sourceMode"]
+            for key in ["title", "description", "content", "image", "categoryId", "sourceNewsId", "sourceNewsTitle", "sourceMode"]
             if key in arguments
         }
         draft = await self.draft_service.update_current_draft(

@@ -27,7 +27,6 @@ class MockLLMProvider(BaseLLMProvider):
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
     ):
-        """Mock streaming — yields the reply in small chunks."""
         result = await self.chat(
             user_message=user_message,
             context_messages=context_messages,
@@ -68,4 +67,92 @@ class MockLLMProvider(BaseLLMProvider):
             "image": current_draft.get("image") if current_draft else None,
             "categoryId": category_id,
             "sourceMode": "template_only",
+        }
+
+    async def plan_complex_task(
+        self,
+        user_message: str,
+        context_messages: list[dict],
+        memory_context: str | None = None,
+    ) -> dict:
+        text = user_message.strip()
+        if "整理" in text and ("报告" in text or "前五" in text or "前5" in text):
+            return {
+                "goal": text,
+                "complexity": "complex",
+                "deliverable": "report",
+                "reason": "mock complex task",
+                "tasks": [
+                    {
+                        "id": "t1",
+                        "type": "retrieve",
+                        "strategy": "public_news_list",
+                        "objective": "获取公共新闻列表",
+                        "dependencies": [],
+                        "executionMode": "serial",
+                        "expectedOutput": "news_list",
+                        "artifactRefs": [],
+                        "retryPolicy": {"maxRetries": 1},
+                        "input": {"categoryName": "头条", "pageSize": 5, "sort": "latest"},
+                    },
+                    {
+                        "id": "t2",
+                        "type": "read",
+                        "strategy": "public_news_batch_detail",
+                        "objective": "读取新闻详情",
+                        "dependencies": ["t1"],
+                        "executionMode": "serial",
+                        "expectedOutput": "news_detail_bundle",
+                        "artifactRefs": [{"taskId": "t1", "path": "list", "alias": "sourceList"}],
+                        "retryPolicy": {"maxRetries": 1},
+                        "input": {"fromTask": "t1", "take": "all"},
+                    },
+                    {
+                        "id": "t3",
+                        "type": "expand",
+                        "strategy": "related_news",
+                        "objective": "读取第一条相关新闻",
+                        "dependencies": ["t2"],
+                        "executionMode": "serial",
+                        "expectedOutput": "related_news_bundle",
+                        "artifactRefs": [{"taskId": "t2", "path": "list", "alias": "sourceBundle"}],
+                        "retryPolicy": {"maxRetries": 1},
+                        "input": {"fromTask": "t2", "sourceIndex": 0, "limit": 5},
+                    },
+                    {
+                        "id": "t4",
+                        "type": "synthesize",
+                        "strategy": "report",
+                        "objective": "汇总报告",
+                        "dependencies": ["t2", "t3"],
+                        "executionMode": "serial",
+                        "expectedOutput": "report",
+                        "artifactRefs": [
+                            {"taskId": "t2", "path": "list", "alias": "newsBundle"},
+                            {"taskId": "t3", "path": "relatedNews", "alias": "relatedBundle"},
+                        ],
+                        "retryPolicy": {"maxRetries": 0},
+                        "input": {},
+                    },
+                ],
+            }
+        return {
+            "goal": text,
+            "complexity": "simple",
+            "deliverable": None,
+            "reason": "mock simple task",
+            "tasks": [],
+        }
+
+    async def synthesize_complex_task(
+        self,
+        user_message: str,
+        goal: str,
+        artifacts: list[dict],
+        context_messages: list[dict] | None = None,
+        memory_context: str | None = None,
+    ) -> dict:
+        return {
+            "reply": f"Mock complex task report for: {goal}. artifact_count={len(artifacts)}",
+            "sections": artifacts,
         }

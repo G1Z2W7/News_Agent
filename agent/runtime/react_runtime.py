@@ -53,7 +53,7 @@ class ReActRuntime:
             llm_result = await self.llm_provider.chat(
                 user_message=user_message,
                 context_messages=context_messages,
-                tools=self.tool_registry.get_openai_tools(),
+                tools=self.tool_registry.get_langchain_tools(),
                 tool_results=accumulated_tool_messages or None,
                 memory_context=memory_context,
             )
@@ -172,7 +172,7 @@ class ReActRuntime:
             async for event_type, payload in self.llm_provider.chat_stream(
                 user_message=user_message,
                 context_messages=context_messages,
-                tools=self.tool_registry.get_openai_tools(),
+                tools=self.tool_registry.get_langchain_tools(),
                 tool_results=accumulated_tool_messages or None,
                 memory_context=memory_context,
             ):

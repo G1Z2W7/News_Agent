@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import json
 import logging
@@ -18,6 +20,7 @@ from crud.agent_task_run import (
     mark_task_run_succeeded,
     update_task_run_supervisor_state,
 )
+from agent.llm.langchain_support import END, LANGGRAPH_AVAILABLE, START, StateGraph
 from agent.runtime.replan_validator import ReplanValidator
 from agent.runtime.task_artifact_service import TaskArtifactService
 from agent.runtime.task_observer import TaskObserver
@@ -79,120 +82,210 @@ class SupervisorRuntime:
         )
         task_run = await mark_task_run_running(self.db, task_run)
 
-        nodes = await create_task_nodes(
+        await create_task_nodes(
             db=self.db,
             task_run_id=task_run.id,
             tasks=[item.model_dump(mode="json", by_alias=True) for item in plan.tasks],
         )
-        completed_outputs: dict[str, dict[str, Any]] = {}
-        degraded_nodes: set[str] = set()
+
+        if LANGGRAPH_AVAILABLE:
+            return await self._execute_with_langgraph(plan, task_run)
+        return await self._execute_legacy(plan, task_run)
+
+    async def _execute_with_langgraph(self, plan: ComplexTaskPlan, task_run) -> ComplexTaskExecutionResult:
+        graph = self._build_langgraph()
+        state = await graph.ainvoke(
+            {
+                "plan": plan,
+                "task_run": task_run,
+                "completed_outputs": {},
+                "degraded_nodes": [],
+                "status": "running",
+                "next": "tick",
+                "error": None,
+                "result": None,
+            }
+        )
+        return state["result"]
+
+    async def _execute_legacy(self, plan: ComplexTaskPlan, task_run) -> ComplexTaskExecutionResult:
+        state = {
+            "plan": plan,
+            "task_run": task_run,
+            "completed_outputs": {},
+            "degraded_nodes": [],
+            "status": "running",
+            "next": "tick",
+            "error": None,
+            "result": None,
+        }
+        while state["next"] == "tick":
+            state = await self._langgraph_tick(state)
+        if state["next"] == "finalize_success":
+            state = await self._langgraph_finalize_success(state)
+        else:
+            state = await self._langgraph_finalize_failure(state)
+        return state["result"]
+
+    def _build_langgraph(self):
+        builder = StateGraph(dict)
+        builder.add_node("tick", self._langgraph_tick)
+        builder.add_node("finalize_success", self._langgraph_finalize_success)
+        builder.add_node("finalize_failure", self._langgraph_finalize_failure)
+        builder.add_edge(START, "tick")
+        builder.add_conditional_edges(
+            "tick",
+            lambda state: state.get("next", "finalize_failure"),
+            {
+                "tick": "tick",
+                "finalize_success": "finalize_success",
+                "finalize_failure": "finalize_failure",
+            },
+        )
+        builder.add_edge("finalize_success", END)
+        builder.add_edge("finalize_failure", END)
+        return builder.compile()
+
+    async def _langgraph_tick(self, state: dict[str, Any]) -> dict[str, Any]:
+        plan: ComplexTaskPlan = state["plan"]
+        task_run = state["task_run"]
+        completed_outputs: dict[str, dict[str, Any]] = state.get("completed_outputs") or {}
+        degraded_nodes = set(state.get("degraded_nodes") or [])
 
         try:
-            while True:
-                nodes = await list_task_nodes_by_run_id(self.db, task_run.id)
-                node_map = {item.node_key: item for item in nodes}
-                pending_nodes = [item for item in nodes if item.status == "pending"]
-                if not pending_nodes:
-                    break
+            nodes = await list_task_nodes_by_run_id(self.db, task_run.id)
+            node_map = {item.node_key: item for item in nodes}
+            pending_nodes = [item for item in nodes if item.status == "pending"]
+            if not pending_nodes:
+                state["next"] = "finalize_success"
+                state["completed_outputs"] = completed_outputs
+                state["degraded_nodes"] = sorted(degraded_nodes)
+                return state
 
-                ready_nodes = self.task_scheduler.get_ready_nodes(nodes, node_map)
-                if not ready_nodes:
-                    raise ValueError("No executable task nodes remain; the task graph may be blocked.")
+            ready_nodes = self.task_scheduler.get_ready_nodes(nodes, node_map)
+            if not ready_nodes:
+                raise ValueError("No executable task nodes remain; the task graph may be blocked.")
 
-                replan_triggered = False
-                batches = self.task_scheduler.group_parallelizable_nodes(ready_nodes)
-                for batch in batches:
-                    batch_results = await self._dispatch_batch(
-                        task_run=task_run,
-                        plan=plan,
-                        batch=batch,
-                        completed_outputs=completed_outputs,
-                    )
-                    await update_task_run_supervisor_state(
+            replan_triggered = False
+            batches = self.task_scheduler.group_parallelizable_nodes(ready_nodes)
+            for batch in batches:
+                batch_results = await self._dispatch_batch(
+                    task_run=task_run,
+                    plan=plan,
+                    batch=batch,
+                    completed_outputs=completed_outputs,
+                )
+                await update_task_run_supervisor_state(
+                    self.db,
+                    task_run,
+                    supervisor_state=self._build_supervisor_state(plan, completed_outputs),
+                    active_worker_count=0,
+                )
+                for node, result, observation in batch_results:
+                    if result.status == "succeeded":
+                        completed_outputs[node.node_key] = result.output
+                        await self.artifact_service.create_artifact(
+                            db=self.db,
+                            task_run_id=task_run.id,
+                            node_id=node.id,
+                            artifact_key=f"{node.node_key}:{node.node_type}",
+                            artifact_type=node.expected_output or node.node_type,
+                            title=node.objective[:100],
+                            summary=self._build_artifact_summary(result.output),
+                            content=result.output,
+                        )
+
+                    task_run = await update_task_run_supervisor_state(
                         self.db,
                         task_run,
+                        last_observation=observation,
                         supervisor_state=self._build_supervisor_state(plan, completed_outputs),
                         active_worker_count=0,
                     )
-                    for node, result, observation in batch_results:
-                        if result.status == "succeeded":
-                            completed_outputs[node.node_key] = result.output
-                            await self.artifact_service.create_artifact(
-                                db=self.db,
-                                task_run_id=task_run.id,
-                                node_id=node.id,
-                                artifact_key=f"{node.node_key}:{node.node_type}",
-                                artifact_type=node.expected_output or node.node_type,
-                                title=node.objective[:100],
-                                summary=self._build_artifact_summary(result.output),
-                                content=result.output,
-                            )
 
-                        task_run = await update_task_run_supervisor_state(
-                            self.db,
-                            task_run,
-                            last_observation=observation,
-                            supervisor_state=self._build_supervisor_state(plan, completed_outputs),
-                            active_worker_count=0,
+                    if observation.get("quality") == "insufficient":
+                        handled = await self._handle_insufficient_node(
+                            task_run=task_run,
+                            plan=plan,
+                            trigger_node=node,
+                            observation=observation,
+                            nodes=nodes,
+                            completed_outputs=completed_outputs,
+                            degraded_nodes=degraded_nodes,
                         )
-
-                        if observation.get("quality") == "insufficient":
-                            handled = await self._handle_insufficient_node(
-                                task_run=task_run,
-                                plan=plan,
-                                trigger_node=node,
-                                observation=observation,
-                                nodes=nodes,
-                                completed_outputs=completed_outputs,
-                                degraded_nodes=degraded_nodes,
-                            )
-                            if handled:
-                                replan_triggered = True
-                                break
-                    if replan_triggered:
-                        break
+                        if handled:
+                            replan_triggered = True
+                            break
                 if replan_triggered:
-                    continue
+                    break
 
-            nodes = await list_task_nodes_by_run_id(self.db, task_run.id)
-            if any(node.status == "failed" for node in nodes):
-                failed_node = next(node for node in nodes if node.status == "failed")
-                raise ValueError(f"task node {failed_node.node_key} failed")
-
-            artifacts = await self.artifact_service.list_artifacts_payload(self.db, task_run.id)
-            reply = self._build_final_reply(completed_outputs, artifacts)
-            degraded_reason = None
-            if degraded_nodes:
-                degraded_reason = f"degraded nodes: {', '.join(sorted(degraded_nodes))}"
-            await mark_task_run_succeeded(
-                self.db,
-                task_run,
-                final_result={"reply": reply, "artifactCount": len(artifacts)},
-                degraded_reason=degraded_reason,
-            )
-            status = "partially_succeeded" if degraded_reason else "succeeded"
-            return ComplexTaskExecutionResult(
-                reply=reply,
-                status=status,
-                taskRunId=task_run.run_id,
-                artifacts=artifacts,
-                nodeCount=len(nodes),
-            )
+            state["task_run"] = task_run
+            state["completed_outputs"] = completed_outputs
+            state["degraded_nodes"] = sorted(degraded_nodes)
+            state["next"] = "tick"
+            return state
         except Exception as exc:
-            artifacts = await self.artifact_service.list_artifacts_payload(self.db, task_run.id)
-            await mark_task_run_failed(
-                self.db,
-                task_run,
-                error_message=str(exc),
-                final_result={"artifactCount": len(artifacts)},
-            )
-            return ComplexTaskExecutionResult(
-                reply=f"Complex task execution failed: {str(exc)}",
-                status="failed",
-                taskRunId=task_run.run_id,
-                artifacts=artifacts,
-                nodeCount=len(nodes),
-            )
+            state["task_run"] = task_run
+            state["completed_outputs"] = completed_outputs
+            state["degraded_nodes"] = sorted(degraded_nodes)
+            state["error"] = str(exc)
+            state["next"] = "finalize_failure"
+            return state
+
+    async def _langgraph_finalize_success(self, state: dict[str, Any]) -> dict[str, Any]:
+        plan: ComplexTaskPlan = state["plan"]
+        task_run = state["task_run"]
+        completed_outputs = state.get("completed_outputs") or {}
+        degraded_nodes = set(state.get("degraded_nodes") or [])
+        nodes = await list_task_nodes_by_run_id(self.db, task_run.id)
+        if any(node.status == "failed" for node in nodes):
+            failed_node = next(node for node in nodes if node.status == "failed")
+            state["error"] = f"task node {failed_node.node_key} failed"
+            state["next"] = "finalize_failure"
+            return await self._langgraph_finalize_failure(state)
+
+        artifacts = await self.artifact_service.list_artifacts_payload(self.db, task_run.id)
+        reply = self._build_final_reply(completed_outputs, artifacts)
+        degraded_reason = None
+        if degraded_nodes:
+            degraded_reason = f"degraded nodes: {', '.join(sorted(degraded_nodes))}"
+        await mark_task_run_succeeded(
+            self.db,
+            task_run,
+            final_result={"reply": reply, "artifactCount": len(artifacts)},
+            degraded_reason=degraded_reason,
+        )
+        status = "partially_succeeded" if degraded_reason else "succeeded"
+        state["result"] = ComplexTaskExecutionResult(
+            reply=reply,
+            status=status,
+            taskRunId=task_run.run_id,
+            artifacts=artifacts,
+            nodeCount=len(nodes),
+        )
+        state["status"] = status
+        return state
+
+    async def _langgraph_finalize_failure(self, state: dict[str, Any]) -> dict[str, Any]:
+        task_run = state["task_run"]
+        error_message = state.get("error") or "Complex task execution failed."
+        nodes = await list_task_nodes_by_run_id(self.db, task_run.id)
+        artifacts = await self.artifact_service.list_artifacts_payload(self.db, task_run.id)
+        await mark_task_run_failed(
+            self.db,
+            task_run,
+            error_message=error_message,
+            final_result={"artifactCount": len(artifacts)},
+        )
+        state["result"] = ComplexTaskExecutionResult(
+            reply=f"Complex task execution failed: {error_message}",
+            status="failed",
+            taskRunId=task_run.run_id,
+            artifacts=artifacts,
+            nodeCount=len(nodes),
+        )
+        state["status"] = "failed"
+        return state
 
     async def _dispatch_batch(
         self,

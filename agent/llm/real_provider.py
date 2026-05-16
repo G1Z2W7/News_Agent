@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 from json import JSONDecodeError
 from typing import Any
@@ -5,7 +7,14 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from agent.llm.base import BaseLLMProvider
-from agent.llm.prompts import NEWS_AGENT_SYSTEM_PROMPT
+from agent.llm.langchain_support import (
+    LANGCHAIN_AVAILABLE,
+    build_langchain_messages,
+    normalize_message_content,
+    parse_langchain_response,
+    read_tool_call_chunks,
+)
+from agent.llm.prompts import NEWS_AGENT_SYSTEM_PROMPT, SESSION_SUMMARY_PROMPT
 from utils.config_utils import (
     AGENT_LLM_MAX_TOKENS,
     AGENT_LLM_TEMPERATURE,
@@ -33,8 +42,9 @@ class RealLLMProvider(BaseLLMProvider):
             timeout=AGENT_LLM_TIMEOUT_SECONDS,
         )
         self.model = LLM_MODEL
+        self._langchain_chat_model = None
 
-    def _build_messages(
+    def _build_openai_messages(
         self,
         user_message: str,
         context_messages: list[dict],
@@ -58,6 +68,26 @@ class RealLLMProvider(BaseLLMProvider):
 
         return messages
 
+    def _get_langchain_model(self, tools: list[object] | None = None):
+        if not LANGCHAIN_AVAILABLE:
+            return None
+
+        if self._langchain_chat_model is None:
+            from langchain_openai import ChatOpenAI
+
+            self._langchain_chat_model = ChatOpenAI(
+                api_key=LLM_API_KEY,
+                base_url=LLM_BASE_URL,
+                model=self.model,
+                timeout=AGENT_LLM_TIMEOUT_SECONDS,
+                temperature=AGENT_LLM_TEMPERATURE,
+                max_tokens=AGENT_LLM_MAX_TOKENS,
+            )
+
+        if tools:
+            return self._langchain_chat_model.bind_tools(tools)
+        return self._langchain_chat_model
+
     async def chat(
         self,
         user_message: str,
@@ -66,7 +96,56 @@ class RealLLMProvider(BaseLLMProvider):
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
     ) -> dict[str, Any]:
-        messages = self._build_messages(
+        if LANGCHAIN_AVAILABLE:
+            return await self._chat_with_langchain(
+                user_message=user_message,
+                context_messages=context_messages,
+                tools=tools,
+                tool_results=tool_results,
+                memory_context=memory_context,
+            )
+
+        return await self._chat_with_openai(
+            user_message=user_message,
+            context_messages=context_messages,
+            tools=tools,
+            tool_results=tool_results,
+            memory_context=memory_context,
+        )
+
+    async def _chat_with_langchain(
+        self,
+        *,
+        user_message: str,
+        context_messages: list[dict],
+        tools: list[object] | None = None,
+        tool_results: list[dict] | None = None,
+        memory_context: str | None = None,
+    ) -> dict[str, Any]:
+        model = self._get_langchain_model(tools=tools)
+        messages = build_langchain_messages(
+            system_prompt=NEWS_AGENT_SYSTEM_PROMPT,
+            user_message=user_message,
+            context_messages=context_messages,
+            tool_results=tool_results,
+            memory_context=memory_context,
+        )
+        response = await model.ainvoke(messages)
+        parsed = parse_langchain_response(response)
+        if parsed["type"] == "final" and not parsed.get("reply"):
+            parsed["reply"] = "模型暂时没有返回有效内容，请稍后重试。"
+        return parsed
+
+    async def _chat_with_openai(
+        self,
+        *,
+        user_message: str,
+        context_messages: list[dict],
+        tools: list[dict] | None = None,
+        tool_results: list[dict] | None = None,
+        memory_context: str | None = None,
+    ) -> dict[str, Any]:
+        messages = self._build_openai_messages(
             user_message=user_message,
             context_messages=context_messages,
             tool_results=tool_results,
@@ -143,7 +222,122 @@ class RealLLMProvider(BaseLLMProvider):
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
     ):
-        messages = self._build_messages(
+        if LANGCHAIN_AVAILABLE:
+            async for event in self._chat_stream_with_langchain(
+                user_message=user_message,
+                context_messages=context_messages,
+                tools=tools,
+                tool_results=tool_results,
+                memory_context=memory_context,
+            ):
+                yield event
+            return
+
+        async for event in self._chat_stream_with_openai(
+            user_message=user_message,
+            context_messages=context_messages,
+            tools=tools,
+            tool_results=tool_results,
+            memory_context=memory_context,
+        ):
+            yield event
+
+    async def _chat_stream_with_langchain(
+        self,
+        *,
+        user_message: str,
+        context_messages: list[dict],
+        tools: list[object] | None = None,
+        tool_results: list[dict] | None = None,
+        memory_context: str | None = None,
+    ):
+        model = self._get_langchain_model(tools=tools)
+        messages = build_langchain_messages(
+            system_prompt=NEWS_AGENT_SYSTEM_PROMPT,
+            user_message=user_message,
+            context_messages=context_messages,
+            tool_results=tool_results,
+            memory_context=memory_context,
+        )
+
+        content_buffer = ""
+        tool_call_buffers: dict[int, dict[str, str]] = {}
+
+        async for chunk in model.astream(messages):
+            content = normalize_message_content(getattr(chunk, "content", ""))
+            if content:
+                content_buffer += content
+                yield ("delta", {"content": content})
+
+            for tool_chunk in read_tool_call_chunks(chunk):
+                index = int(tool_chunk.get("index") or 0)
+                if index not in tool_call_buffers:
+                    tool_call_buffers[index] = {"id": "", "name": "", "arguments": ""}
+                buffer = tool_call_buffers[index]
+                if tool_chunk.get("id"):
+                    buffer["id"] = str(tool_chunk["id"])
+                if tool_chunk.get("name"):
+                    buffer["name"] += str(tool_chunk["name"])
+                if tool_chunk.get("args"):
+                    buffer["arguments"] += str(tool_chunk["args"])
+
+        if tool_call_buffers:
+            tool_calls = []
+            assistant_tool_calls = []
+            for _idx, buf in sorted(tool_call_buffers.items(), key=lambda item: item[0]):
+                raw_arguments = buf["arguments"] or "{}"
+                try:
+                    arguments = json.loads(raw_arguments)
+                    parse_error = None
+                except JSONDecodeError:
+                    arguments = {}
+                    parse_error = f"invalid tool arguments json: {raw_arguments[:120]}"
+
+                tool_calls.append(
+                    {
+                        "id": buf["id"],
+                        "name": buf["name"],
+                        "arguments": arguments,
+                        "raw_arguments": raw_arguments,
+                        "parse_error": parse_error,
+                    }
+                )
+                assistant_tool_calls.append(
+                    {
+                        "id": buf["id"],
+                        "type": "function",
+                        "function": {"name": buf["name"], "arguments": raw_arguments},
+                    }
+                )
+
+            yield (
+                "final",
+                {
+                    "type": "tool_calls",
+                    "tool_calls": tool_calls,
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": content_buffer.strip(),
+                        "tool_calls": assistant_tool_calls,
+                    },
+                    "intent": "tool_call",
+                },
+            )
+            return
+
+        reply = content_buffer.strip() or "模型暂时没有返回有效内容，请稍后重试。"
+        yield ("final", {"type": "final", "reply": reply, "intent": "chat"})
+
+    async def _chat_stream_with_openai(
+        self,
+        *,
+        user_message: str,
+        context_messages: list[dict],
+        tools: list[dict] | None = None,
+        tool_results: list[dict] | None = None,
+        memory_context: str | None = None,
+    ):
+        messages = self._build_openai_messages(
             user_message=user_message,
             context_messages=context_messages,
             tool_results=tool_results,
@@ -239,8 +433,6 @@ class RealLLMProvider(BaseLLMProvider):
         existing_summary: str,
         messages: list[dict],
     ) -> str:
-        from agent.llm.prompts import SESSION_SUMMARY_PROMPT
-
         conversation_text = "\n".join(
             f"{item['role']}: {item['content']}" for item in messages if item.get("content")
         )
@@ -257,18 +449,8 @@ class RealLLMProvider(BaseLLMProvider):
             },
         ]
 
-        response = await self.client.chat.completions.create(
-            model=self.model,
-            messages=summary_messages,
-            temperature=0.3,
-            max_tokens=800,
-        )
-
-        choice = response.choices[0] if response.choices else None
-        if not choice or not choice.message or not choice.message.content:
-            return existing_summary or ""
-
-        return choice.message.content.strip()
+        content = await self._invoke_text_messages(summary_messages, temperature=0.3, max_tokens=800)
+        return content or existing_summary or ""
 
     async def generate_news_draft(
         self,
@@ -289,8 +471,8 @@ class RealLLMProvider(BaseLLMProvider):
                     "其中 replace 为布尔值。"
                     "categoryId 必须优先从给定分类列表中选择。"
                     "如果某个字段当前无法确定，返回 null。"
-                    "如果用户是在修改已有草稿，请尽量保留未提到的字段。"
-                    "sourceMode 只能是 user_material、rewrite_existing、template_only 三者之一。"
+                    "如果用户是在修改已有草稿，请尽量保留未提及的字段。"
+                    "sourceMode 只能是 user_material、rewrite_existing、template_only 之一。"
                 ),
             },
             {
@@ -304,14 +486,7 @@ class RealLLMProvider(BaseLLMProvider):
             },
         ]
 
-        response = await self.client.chat.completions.create(
-            model=self.model,
-            messages=prompt_messages,
-            temperature=0.3,
-            max_tokens=AGENT_LLM_MAX_TOKENS,
-        )
-        choice = response.choices[0] if response.choices else None
-        content = (choice.message.content or "").strip() if choice and choice.message else ""
+        content = await self._invoke_text_messages(prompt_messages, temperature=0.3, max_tokens=AGENT_LLM_MAX_TOKENS)
         if not content:
             return {
                 "reply": "我没能生成有效草稿，请补充更具体的写作要求。",
@@ -378,14 +553,7 @@ class RealLLMProvider(BaseLLMProvider):
             messages.append({"role": "user", "content": f"最近对话上下文：\n{conversation_text}"})
         messages.append({"role": "user", "content": f"请规划这个请求：\n{user_message}\n\n只返回 JSON。"})
 
-        response = await self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            temperature=0.2,
-            max_tokens=AGENT_LLM_MAX_TOKENS,
-        )
-        choice = response.choices[0] if response.choices else None
-        content = (choice.message.content or "").strip() if choice and choice.message else ""
+        content = await self._invoke_text_messages(messages, temperature=0.2, max_tokens=AGENT_LLM_MAX_TOKENS)
         parsed = self._parse_json_object(content or "")
         if parsed:
             return parsed
@@ -434,14 +602,7 @@ class RealLLMProvider(BaseLLMProvider):
             }
         )
 
-        response = await self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            temperature=0.3,
-            max_tokens=AGENT_LLM_MAX_TOKENS,
-        )
-        choice = response.choices[0] if response.choices else None
-        content = (choice.message.content or "").strip() if choice and choice.message else ""
+        content = await self._invoke_text_messages(messages, temperature=0.3, max_tokens=AGENT_LLM_MAX_TOKENS)
         parsed = self._parse_json_object(content or "")
         if parsed:
             parsed.setdefault("reply", "复杂任务已完成。")
@@ -450,6 +611,41 @@ class RealLLMProvider(BaseLLMProvider):
             "reply": content or "复杂任务已完成，但模型没有返回结构化汇总结果。",
             "sections": [],
         }
+
+    async def _invoke_text_messages(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
+        if LANGCHAIN_AVAILABLE:
+            model = self._get_langchain_model()
+            prompt_messages = []
+            for item in messages:
+                role = item.get("role")
+                content = item.get("content", "")
+                if role == "system":
+                    from langchain_core.messages import SystemMessage
+
+                    prompt_messages.append(SystemMessage(content=content))
+                else:
+                    from langchain_core.messages import HumanMessage
+
+                    prompt_messages.append(HumanMessage(content=content))
+            response = await model.ainvoke(prompt_messages)
+            return normalize_message_content(getattr(response, "content", "")).strip()
+
+        response = await self.client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        choice = response.choices[0] if response.choices else None
+        if not choice or not choice.message or not choice.message.content:
+            return ""
+        return choice.message.content.strip()
 
     def _parse_json_object(self, text: str) -> dict[str, Any] | None:
         try:

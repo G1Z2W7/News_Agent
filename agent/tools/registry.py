@@ -100,3 +100,6 @@ class ToolRegistry:
 
     def get_openai_tools(self) -> list[dict]:
         return [tool.to_openai_tool() for tool in self.tools.values()]
+
+    def get_langchain_tools(self) -> list[object]:
+        return [tool.to_langchain_tool() for tool in self.tools.values()]

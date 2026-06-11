@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -16,6 +17,7 @@ from utils.auth import get_current_user, get_optional_current_user
 from utils.response import success_response
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
+logger = logging.getLogger(__name__)
 
 agent_service = AgentService()
 agent_session_service = AgentSessionService()
@@ -43,12 +45,14 @@ async def agent_chat(
             session_id=data.session_id,
             message=data.message,
             current_user=current_user,
+            attachments=data.attachments,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc))
     except Exception:
+        logger.exception("agent_chat failed")
         raise HTTPException(status_code=500, detail="新闻智能助手调用模型失败")
 
     return success_response(
@@ -68,6 +72,7 @@ async def agent_chat_stream(
                 session_id=data.session_id,
                 message=data.message,
                 current_user=current_user,
+                attachments=data.attachments,
             ):
                 yield _sse_event(event_type, payload)
                 if event_type == "message_chunk":
@@ -77,6 +82,7 @@ async def agent_chat_stream(
         except ValueError as exc:
             yield _sse_event("error", {"message": str(exc)})
         except Exception:
+            logger.exception("agent_chat_stream failed")
             yield _sse_event("error", {"message": "新闻智能助手调用模型失败"})
 
     return StreamingResponse(

@@ -40,6 +40,7 @@ class ReActRuntime:
             user_message: str,
             context_messages: list[dict],
             memory_context: str | None = None,
+            multimodal_context: str | None = None,
             run_id: str | None = None,
             session_id: str | None = None,
             user_id: int | None = None,
@@ -56,6 +57,7 @@ class ReActRuntime:
                 tools=self.tool_registry.get_langchain_tools(),
                 tool_results=accumulated_tool_messages or None,
                 memory_context=memory_context,
+                multimodal_context=multimodal_context,
             )
             step_llm_ms = int((time.monotonic() - step_start) * 1000)
 
@@ -151,6 +153,7 @@ class ReActRuntime:
             user_message: str,
             context_messages: list[dict],
             memory_context: str | None = None,
+            multimodal_context: str | None = None,
             run_id: str | None = None,
             session_id: str | None = None,
             user_id: int | None = None,
@@ -175,6 +178,7 @@ class ReActRuntime:
                 tools=self.tool_registry.get_langchain_tools(),
                 tool_results=accumulated_tool_messages or None,
                 memory_context=memory_context,
+                multimodal_context=multimodal_context,
             ):
                 if event_type == "delta":
                     content = payload.get("content", "")

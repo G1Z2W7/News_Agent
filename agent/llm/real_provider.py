@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import base64
+import asyncio
 import json
+import mimetypes
 from json import JSONDecodeError
+from pathlib import Path
 from typing import Any
 
-from openai import AsyncOpenAI
+import httpx
+from openai import APIStatusError, AsyncOpenAI
 
 from agent.llm.base import BaseLLMProvider
 from agent.llm.langchain_support import (
@@ -19,6 +24,7 @@ from utils.config_utils import (
     AGENT_LLM_MAX_TOKENS,
     AGENT_LLM_TEMPERATURE,
     AGENT_LLM_TIMEOUT_SECONDS,
+    IMAGE_GEN_MODEL,
     LLM_API_KEY,
     LLM_BASE_URL,
     LLM_MODEL,
@@ -50,10 +56,13 @@ class RealLLMProvider(BaseLLMProvider):
         context_messages: list[dict],
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
+        multimodal_context: str | None = None,
     ) -> list[dict]:
         messages = [{"role": "system", "content": NEWS_AGENT_SYSTEM_PROMPT.strip()}]
         if memory_context:
             messages.append({"role": "system", "content": f"[Memory Context]\n{memory_context.strip()}"})
+        if multimodal_context:
+            messages.append({"role": "system", "content": f"[Source Materials]\n{multimodal_context.strip()}"})
 
         for item in context_messages:
             role = item.get("role")
@@ -88,6 +97,13 @@ class RealLLMProvider(BaseLLMProvider):
             return self._langchain_chat_model.bind_tools(tools)
         return self._langchain_chat_model
 
+    def _build_image_data_url(self, *, file_path: str, mime_type: str | None = None) -> str:
+        path = Path(file_path)
+        resolved_mime_type = mime_type or mimetypes.guess_type(path.name)[0] or "image/jpeg"
+        raw = path.read_bytes()
+        encoded = base64.b64encode(raw).decode("ascii")
+        return f"data:{resolved_mime_type};base64,{encoded}"
+
     async def chat(
         self,
         user_message: str,
@@ -95,6 +111,7 @@ class RealLLMProvider(BaseLLMProvider):
         tools: list[dict] | None = None,
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
+        multimodal_context: str | None = None,
     ) -> dict[str, Any]:
         if LANGCHAIN_AVAILABLE:
             return await self._chat_with_langchain(
@@ -103,6 +120,7 @@ class RealLLMProvider(BaseLLMProvider):
                 tools=tools,
                 tool_results=tool_results,
                 memory_context=memory_context,
+                multimodal_context=multimodal_context,
             )
 
         return await self._chat_with_openai(
@@ -111,6 +129,7 @@ class RealLLMProvider(BaseLLMProvider):
             tools=tools,
             tool_results=tool_results,
             memory_context=memory_context,
+            multimodal_context=multimodal_context,
         )
 
     async def _chat_with_langchain(
@@ -121,6 +140,7 @@ class RealLLMProvider(BaseLLMProvider):
         tools: list[object] | None = None,
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
+        multimodal_context: str | None = None,
     ) -> dict[str, Any]:
         model = self._get_langchain_model(tools=tools)
         messages = build_langchain_messages(
@@ -129,6 +149,7 @@ class RealLLMProvider(BaseLLMProvider):
             context_messages=context_messages,
             tool_results=tool_results,
             memory_context=memory_context,
+            multimodal_context=multimodal_context,
         )
         response = await model.ainvoke(messages)
         parsed = parse_langchain_response(response)
@@ -144,12 +165,14 @@ class RealLLMProvider(BaseLLMProvider):
         tools: list[dict] | None = None,
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
+        multimodal_context: str | None = None,
     ) -> dict[str, Any]:
         messages = self._build_openai_messages(
             user_message=user_message,
             context_messages=context_messages,
             tool_results=tool_results,
             memory_context=memory_context,
+            multimodal_context=multimodal_context,
         )
 
         response = await self.client.chat.completions.create(
@@ -221,6 +244,7 @@ class RealLLMProvider(BaseLLMProvider):
         tools: list[dict] | None = None,
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
+        multimodal_context: str | None = None,
     ):
         if LANGCHAIN_AVAILABLE:
             async for event in self._chat_stream_with_langchain(
@@ -229,6 +253,7 @@ class RealLLMProvider(BaseLLMProvider):
                 tools=tools,
                 tool_results=tool_results,
                 memory_context=memory_context,
+                multimodal_context=multimodal_context,
             ):
                 yield event
             return
@@ -239,6 +264,7 @@ class RealLLMProvider(BaseLLMProvider):
             tools=tools,
             tool_results=tool_results,
             memory_context=memory_context,
+            multimodal_context=multimodal_context,
         ):
             yield event
 
@@ -250,6 +276,7 @@ class RealLLMProvider(BaseLLMProvider):
         tools: list[object] | None = None,
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
+        multimodal_context: str | None = None,
     ):
         model = self._get_langchain_model(tools=tools)
         messages = build_langchain_messages(
@@ -258,6 +285,7 @@ class RealLLMProvider(BaseLLMProvider):
             context_messages=context_messages,
             tool_results=tool_results,
             memory_context=memory_context,
+            multimodal_context=multimodal_context,
         )
 
         content_buffer = ""
@@ -336,12 +364,14 @@ class RealLLMProvider(BaseLLMProvider):
         tools: list[dict] | None = None,
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
+        multimodal_context: str | None = None,
     ):
         messages = self._build_openai_messages(
             user_message=user_message,
             context_messages=context_messages,
             tool_results=tool_results,
             memory_context=memory_context,
+            multimodal_context=multimodal_context,
         )
 
         response = await self.client.chat.completions.create(
@@ -428,6 +458,221 @@ class RealLLMProvider(BaseLLMProvider):
         reply = content_buffer.strip() or "模型暂时没有返回有效内容，请稍后重试。"
         yield ("final", {"type": "final", "reply": reply, "intent": "chat"})
 
+    async def analyze_image(
+        self,
+        *,
+        user_message: str,
+        image_url: str | None = None,
+        image_data_url: str | None = None,
+        mime_type: str | None = None,
+        attachment_name: str | None = None,
+    ) -> dict[str, Any]:
+        if not image_url and not image_data_url:
+            raise ValueError("image_url or image_data_url is required")
+
+        prompt = (
+            "你是一个新闻素材分析助手。"
+            "请基于图片内容分析这张图片是否适合写成新闻草稿。"
+            "你必须只返回一个 JSON 对象，不要输出代码块，不要输出额外解释。"
+            "JSON 字段固定为：summary, sceneDescription, keyObjects, eventClues, uncertainties, newsAngles。"
+            "summary 是面向新闻草稿生成的简明素材摘要。"
+            "uncertainties 必须明确列出图片中无法确认的信息。"
+        )
+
+        image_ref = image_data_url or image_url
+        response = await self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                f"用户当前意图：{user_message}\n"
+                                f"附件名称：{attachment_name or 'image'}\n"
+                                f"附件类型：{mime_type or 'unknown'}\n"
+                                "请输出适合后续新闻写稿使用的图片分析结果。"
+                            ),
+                        },
+                        {"type": "image_url", "image_url": {"url": image_ref}},
+                    ],
+                },
+            ],
+            temperature=0.2,
+            max_tokens=min(1200, AGENT_LLM_MAX_TOKENS),
+        )
+
+        choice = response.choices[0] if response.choices else None
+        content = ""
+        if choice and choice.message and choice.message.content:
+            content = normalize_message_content(choice.message.content).strip()
+
+        parsed = self._parse_json_object(content or "")
+        if parsed:
+            parsed.setdefault("summary", "")
+            parsed.setdefault("sceneDescription", "")
+            parsed.setdefault("keyObjects", [])
+            parsed.setdefault("eventClues", [])
+            parsed.setdefault("uncertainties", [])
+            parsed.setdefault("newsAngles", [])
+            return parsed
+
+        return {
+            "summary": content or "图片分析未返回结构化结果。",
+            "sceneDescription": "",
+            "keyObjects": [],
+            "eventClues": [],
+            "uncertainties": [],
+            "newsAngles": [],
+        }
+
+    async def generate_cover_image_prompt(
+        self,
+        *,
+        draft: dict[str, Any],
+    ) -> dict[str, Any]:
+        title = str(draft.get("title") or "")
+        description = str(draft.get("description") or "")
+        content = str(draft.get("content") or "")
+        category = draft.get("categoryName") or draft.get("categoryId") or ""
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "你是一个新闻封面图提示词生成助手。"
+                    "请根据新闻草稿生成一个适合图像生成模型使用的英文或中英混合 prompt。"
+                    "你必须只返回一个 JSON 对象，不要输出代码块，不要输出额外解释。"
+                    "JSON 字段固定为：prompt, style。"
+                    "prompt 必须描述画面主体、场景、光线、构图和新闻摄影风格。"
+                    "style 用于简要标记风格，例如 news_photo、editorial_photo、event_photo。"
+                    "不要输出文字海报、Logo、二维码、水印。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"标题：{title}\n"
+                    f"摘要：{description}\n"
+                    f"正文：{content[:1200]}\n"
+                    f"分类：{category}\n"
+                    "请生成适合作为新闻封面图的 prompt，只返回 JSON。"
+                ),
+            },
+        ]
+
+        content_text = await self._invoke_text_messages(
+            messages,
+            temperature=0.4,
+            max_tokens=min(600, AGENT_LLM_MAX_TOKENS),
+        )
+        parsed = self._parse_json_object(content_text or "")
+        if parsed:
+            parsed.setdefault("prompt", "")
+            parsed.setdefault("style", "news_photo")
+            return parsed
+        return {
+            "prompt": content_text or f"新闻摄影风格封面图，主题：{title or '新闻事件'}。",
+            "style": "news_photo",
+        }
+
+    async def generate_image(
+        self,
+        *,
+        prompt: str,
+        size: str = "1024x1024",
+    ) -> dict[str, Any]:
+        try:
+            try:
+                response = await self.client.images.generate(
+                    model=IMAGE_GEN_MODEL,
+                    prompt=prompt,
+                    size=size,
+                    response_format="b64_json",
+                )
+            except APIStatusError as exc:
+                if exc.status_code == 404:
+                    return await self._generate_image_with_dashscope_native(prompt=prompt, size=size)
+                if exc.status_code != 400:
+                    raise
+                response = await self.client.images.generate(
+                    model=IMAGE_GEN_MODEL,
+                    prompt=prompt,
+                    size=size,
+                )
+        except APIStatusError as exc:
+            if exc.status_code == 404:
+                return await self._generate_image_with_dashscope_native(prompt=prompt, size=size)
+            raise
+
+        first = response.data[0] if getattr(response, "data", None) else None
+        if not first:
+            raise ValueError("image generation returned no data")
+
+        image_url = getattr(first, "url", None)
+        b64_json = getattr(first, "b64_json", None)
+        if not image_url and not b64_json:
+            raise ValueError("image generation returned neither url nor b64_json")
+
+        return {
+            "prompt": prompt,
+            "size": size,
+            "url": image_url,
+            "b64_json": b64_json,
+            "mime_type": "image/png",
+        }
+
+    async def _generate_image_with_dashscope_native(self, *, prompt: str, size: str) -> dict[str, Any]:
+        task_url = "https://dashscope.aliyuncs.com/api/v1/services/aigc/text2image/image-synthesis"
+        poll_url_template = "https://dashscope.aliyuncs.com/api/v1/tasks/{task_id}"
+        dashscope_size = size.replace("x", "*")
+        headers = {
+            "Authorization": f"Bearer {LLM_API_KEY}",
+            "Content-Type": "application/json",
+            "X-DashScope-Async": "enable",
+        }
+        payload = {
+            "model": IMAGE_GEN_MODEL,
+            "input": {"prompt": prompt},
+            "parameters": {"size": dashscope_size, "n": 1},
+        }
+
+        async with httpx.AsyncClient(timeout=AGENT_LLM_TIMEOUT_SECONDS) as client:
+            create_response = await client.post(task_url, headers=headers, json=payload)
+            create_response.raise_for_status()
+            create_payload = create_response.json()
+            task_id = (create_payload.get("output") or {}).get("task_id")
+            if not task_id:
+                raise ValueError("dashscope image generation did not return task_id")
+
+            last_payload: dict[str, Any] = create_payload
+            for _ in range(max(1, int(AGENT_LLM_TIMEOUT_SECONDS // 2))):
+                await asyncio.sleep(2)
+                poll_response = await client.get(poll_url_template.format(task_id=task_id), headers=headers)
+                poll_response.raise_for_status()
+                last_payload = poll_response.json()
+                output = last_payload.get("output") or {}
+                status = str(output.get("task_status") or "").upper()
+                if status == "SUCCEEDED":
+                    results = output.get("results") or []
+                    image_url = results[0].get("url") if results else None
+                    if not image_url:
+                        raise ValueError("dashscope image generation succeeded without image url")
+                    return {
+                        "prompt": prompt,
+                        "size": size,
+                        "url": image_url,
+                        "b64_json": None,
+                        "mime_type": "image/png",
+                    }
+                if status in {"FAILED", "CANCELED", "UNKNOWN"}:
+                    message = output.get("message") or last_payload.get("message") or status
+                    raise ValueError(f"dashscope image generation failed: {message}")
+
+        raise TimeoutError(f"dashscope image generation timed out: {last_payload}")
+
     async def summarize_messages(
         self,
         existing_summary: str,
@@ -457,9 +702,12 @@ class RealLLMProvider(BaseLLMProvider):
         user_message: str,
         current_draft: dict | None = None,
         categories: list[dict] | None = None,
+        multimodal_context: str | None = None,
     ) -> dict[str, Any]:
         categories_text = json.dumps(categories or [], ensure_ascii=False)
         current_draft_text = json.dumps(current_draft or {}, ensure_ascii=False)
+        material_text = multimodal_context.strip() if multimodal_context else "(none)"
+        default_source_mode = "user_material" if multimodal_context else "template_only"
         prompt_messages = [
             {
                 "role": "system",
@@ -480,6 +728,7 @@ class RealLLMProvider(BaseLLMProvider):
                 "content": (
                     f"可用分类列表：\n{categories_text}\n\n"
                     f"当前草稿：\n{current_draft_text}\n\n"
+                    f"素材摘要：\n{material_text}\n\n"
                     f"用户要求：\n{user_message}\n\n"
                     "只返回 JSON。"
                 ),
@@ -496,7 +745,7 @@ class RealLLMProvider(BaseLLMProvider):
                 "content": current_draft.get("content") if current_draft else None,
                 "image": current_draft.get("image") if current_draft else None,
                 "categoryId": current_draft.get("categoryId") if current_draft else None,
-                "sourceMode": current_draft.get("sourceMode") if current_draft else "template_only",
+                "sourceMode": current_draft.get("sourceMode") if current_draft else default_source_mode,
             }
 
         parsed = self._parse_json_object(content)
@@ -509,12 +758,12 @@ class RealLLMProvider(BaseLLMProvider):
                 "content": current_draft.get("content") if current_draft else None,
                 "image": current_draft.get("image") if current_draft else None,
                 "categoryId": current_draft.get("categoryId") if current_draft else None,
-                "sourceMode": current_draft.get("sourceMode") if current_draft else "template_only",
+                "sourceMode": current_draft.get("sourceMode") if current_draft else default_source_mode,
             }
 
         parsed.setdefault("reply", "我已经更新了当前新闻草稿。")
         parsed.setdefault("replace", current_draft is None)
-        parsed.setdefault("sourceMode", "template_only")
+        parsed.setdefault("sourceMode", default_source_mode)
         return parsed
 
     async def plan_complex_task(

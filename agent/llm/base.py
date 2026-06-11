@@ -19,6 +19,7 @@ class BaseLLMProvider(ABC):
         tools: list[dict] | None = None,
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
+        multimodal_context: str | None = None,
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -37,6 +38,7 @@ class BaseLLMProvider(ABC):
         tools: list[dict] | None = None,
         tool_results: list[dict] | None = None,
         memory_context: str | None = None,
+        multimodal_context: str | None = None,
     ):
         """Yield SSE event tuples: (event_type, payload_dict)."""
         raise NotImplementedError
@@ -47,6 +49,36 @@ class BaseLLMProvider(ABC):
         user_message: str,
         current_draft: dict | None = None,
         categories: list[dict] | None = None,
+        multimodal_context: str | None = None,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def analyze_image(
+        self,
+        *,
+        user_message: str,
+        image_url: str | None = None,
+        image_data_url: str | None = None,
+        mime_type: str | None = None,
+        attachment_name: str | None = None,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def generate_cover_image_prompt(
+        self,
+        *,
+        draft: dict[str, Any],
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def generate_image(
+        self,
+        *,
+        prompt: str,
+        size: str = "1024x1024",
     ) -> dict[str, Any]:
         raise NotImplementedError
 

@@ -29,6 +29,8 @@ RABBITMQ_RETRY_TTL_MS = int(os.getenv("RABBITMQ_RETRY_TTL_MS", "10000"))
 LLM_API_KEY = os.getenv("LLM_API_KEY") or os.getenv("QWEN_API_KEY")
 LLM_BASE_URL = os.getenv("LLM_BASE_URL") or os.getenv("QWEN_BASE_URL")
 LLM_MODEL = os.getenv("LLM_MODEL") or os.getenv("QWEN_MODEL")
+IMAGE_GEN_MODEL = os.getenv("IMAGE_GEN_MODEL") or os.getenv("QWEN_IMAGE_MODEL") or LLM_MODEL
+APP_PUBLIC_BASE_URL = os.getenv("APP_PUBLIC_BASE_URL", "").rstrip("/")
 AGENT_DB_ECHO = os.getenv("AGENT_DB_ECHO", "false").lower() == "true"
 
 AGENT_DEFAULT_SCENE = os.getenv("AGENT_DEFAULT_SCENE", "news_assistant")
@@ -59,3 +61,12 @@ AGENT_MEMORY_MAX_HISTORY_ITEMS = int(os.getenv("AGENT_MEMORY_MAX_HISTORY_ITEMS",
 AGENT_MEMORY_MAX_SEARCH_ITEMS = int(os.getenv("AGENT_MEMORY_MAX_SEARCH_ITEMS", "10"))
 
 AGENT_SESSION_STORE_BACKEND = os.getenv("AGENT_SESSION_STORE_BACKEND", "database")
+
+APP_CORS_ORIGINS = [
+    item.strip()
+    for item in os.getenv(
+        "APP_CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if item.strip()
+]

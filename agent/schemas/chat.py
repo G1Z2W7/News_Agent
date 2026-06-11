@@ -14,9 +14,22 @@ class AgentToolCallDebug(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class AgentChatAttachment(BaseModel):
+    attachment_id: Optional[str] = Field(default=None, alias="attachmentId")
+    type: str
+    name: str
+    mime_type: Optional[str] = Field(default=None, alias="mimeType")
+    url: Optional[str] = None
+    path: Optional[str] = None
+    purpose: str = "source_material"
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class AgentChatRequest(BaseModel):
     session_id: Optional[str] = Field(default=None, alias="sessionId")
     message: str = Field(..., min_length=1, max_length=4000)
+    attachments: list[AgentChatAttachment] = Field(default_factory=list)
 
     model_config = ConfigDict(populate_by_name=True)
 

@@ -30,6 +30,7 @@ def build_langchain_messages(
     context_messages: list[dict],
     tool_results: list[dict] | None = None,
     memory_context: str | None = None,
+    multimodal_context: str | None = None,
 ) -> list[Any]:
     if not LANGCHAIN_AVAILABLE:
         raise RuntimeError("LangChain is not installed")
@@ -37,6 +38,8 @@ def build_langchain_messages(
     messages: list[Any] = [SystemMessage(content=system_prompt.strip())]
     if memory_context:
         messages.append(SystemMessage(content=f"[Memory Context]\n{memory_context.strip()}"))
+    if multimodal_context:
+        messages.append(SystemMessage(content=f"[Source Materials]\n{multimodal_context.strip()}"))
 
     for item in context_messages:
         converted = convert_message_dict_to_langchain(item)
@@ -174,4 +177,3 @@ def read_tool_call_chunks(chunk: Any) -> list[dict[str, Any]]:
             }
         )
     return result
-

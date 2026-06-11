@@ -1,0 +1,17 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+aiomysql
+redis
+aio-pika
+pydantic
+python-dotenv
+openai
+passlib[bcrypt]
+python-multipart
+langchain
+langchain-core
+langchain-openai
+langgraph
+pypdf
+python-docx

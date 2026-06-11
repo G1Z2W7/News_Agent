@@ -1,18 +1,21 @@
 ﻿import logging
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from config.db_conf import AsyncSessionLocal
-from crud.news_cache import get_user_news_detail, get_user_news_list
+from crud.news_cache import get_categories, get_user_news_detail, get_user_news_list
 from agent.llm.factory import build_llm_provider
 from agent.memory.context_memory import ContextMemoryManager
 from agent.memory.manager import AgentMemoryManager
 from agent.runtime.agent_action_service import AgentActionService
 from agent.runtime.complex_task_router import ComplexTaskRouter
+from agent.runtime.cover_image_service import CoverImageService
 from agent.runtime.agent_draft_service import AgentDraftService
 from agent.runtime.db_session_store import DatabaseSessionStore
+from agent.runtime.multimodal_context_service import MultimodalContextService
 from agent.runtime.plan_validator import PlanValidator
 from agent.runtime.react_runtime import ReActRunResult, ReActRuntime
 from agent.runtime.session_store import InMemorySessionStore
@@ -42,7 +45,10 @@ class TurnContext:
     session_store: Any
     tool_registry: Any
     clean_message: str
+    attachments: list[Any]
     current_draft: Any  # AgentDraftPayload | None
+    multimodal_context: str | None
+    multimodal_payload: dict[str, Any] | None
     history_before: list[dict]
     service: Any  # AgentService
     run_id: str
@@ -76,6 +82,14 @@ class AgentService:
         self.agent_memory_manager = AgentMemoryManager(llm_provider=self.llm_provider)
         self.agent_action_service = AgentActionService()
         self.agent_draft_service = AgentDraftService()
+        self.cover_image_service = CoverImageService(
+            project_root=Path(__file__).resolve().parents[2],
+            llm_provider=self.llm_provider,
+        )
+        self.multimodal_context_service = MultimodalContextService(
+            project_root=Path(__file__).resolve().parents[2],
+            llm_provider=self.llm_provider,
+        )
         self.complex_task_router = ComplexTaskRouter()
         self.task_planner = TaskPlanner(llm_provider=self.llm_provider)
         self.plan_validator = PlanValidator()
@@ -137,7 +151,7 @@ class AgentService:
         return final_messages, trimmed_messages
 
     async def _prepare_turn(
-            self, db, session_id: str | None, clean_message: str, current_user
+            self, db, session_id: str | None, clean_message: str, current_user, attachments: list[Any] | None = None
     ) -> TurnContext:
         user_id = current_user.id if current_user else None
         session_store = self._build_session_store(db)
@@ -163,6 +177,15 @@ class AgentService:
                 current_user=current_user, session_id=current_session_id,
             )
 
+        multimodal_payload = None
+        multimodal_context = None
+        if attachments:
+            multimodal_payload = await self.multimodal_context_service.build_context(
+                attachments=attachments,
+                user_message=clean_message,
+            )
+            multimodal_context = multimodal_payload.get("combinedSummary") or None
+
         return TurnContext(
             db=db,
             current_user=current_user,
@@ -170,7 +193,10 @@ class AgentService:
             session_store=session_store,
             tool_registry=tool_registry,
             clean_message=clean_message,
+            attachments=attachments or [],
             current_draft=current_draft,
+            multimodal_context=multimodal_context,
+            multimodal_payload=multimodal_payload,
             history_before=history_before,
             service=self,
             run_id=run_id,
@@ -382,8 +408,152 @@ class AgentService:
 
         return run_result, pending_action, draft_updated
 
+    def _should_generate_draft_from_materials(self, ctx: TurnContext) -> bool:
+        if not ctx.attachments or not ctx.multimodal_context:
+            return False
+        if not any((attachment.type or "").lower() in {"document", "image"} for attachment in ctx.attachments):
+            return False
+
+        message = ctx.clean_message.lower()
+        drafting_hints = (
+            "稿",
+            "写",
+            "整理",
+            "生成",
+            "draft",
+            "article",
+            "rewrite",
+        )
+        return any(hint in message for hint in drafting_hints)
+
+    def _has_cover_image_intent(self, message: str) -> bool:
+        lowered = message.lower()
+        hints = (
+            "配图",
+            "封面",
+            "封面图",
+            "插图",
+            "生成图片",
+            "生成封面",
+            "cover",
+            "image",
+            "illustration",
+        )
+        return any(hint in lowered for hint in hints)
+
+    def _normalize_draft_image_value(self, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return None
+        candidate = value.strip()
+        if not candidate:
+            return None
+        if candidate.startswith("/uploads/"):
+            return candidate
+        if candidate.startswith("http://") or candidate.startswith("https://"):
+            return candidate
+        if candidate.startswith("data:image/"):
+            return candidate
+        return None
+
+    async def _generate_material_draft(self, ctx: TurnContext) -> TurnResult:
+        categories = await get_categories(ctx.db, skip=0, limit=200)
+        current_draft_payload = ctx.current_draft.model_dump(mode="json", by_alias=True) if ctx.current_draft else None
+        draft_result = await self.llm_provider.generate_news_draft(
+            user_message=ctx.clean_message,
+            current_draft=current_draft_payload,
+            categories=categories,
+            multimodal_context=ctx.multimodal_context,
+        )
+
+        normalized_image = self._normalize_draft_image_value(draft_result.get("image"))
+        draft_result["image"] = normalized_image
+
+        replace = bool(draft_result.get("replace", ctx.current_draft is None))
+        patch = {
+            key: draft_result.get(key)
+            for key in ("title", "description", "content", "image", "categoryId", "sourceMode")
+            if key in draft_result and (replace or draft_result.get(key) is not None)
+        }
+        updated_draft = await self.agent_draft_service.update_current_draft(
+            current_user=ctx.current_user,
+            session_id=ctx.session_id,
+            patch=patch,
+            replace=replace,
+        )
+
+        reply = draft_result.get("reply") or "我已经根据上传材料生成了当前新闻草稿。"
+        if self._has_cover_image_intent(ctx.clean_message):
+            generated = await self.cover_image_service.generate_for_draft(
+                draft=updated_draft.model_dump(mode="json", by_alias=True)
+            )
+            updated_draft = await self.agent_draft_service.update_current_draft(
+                current_user=ctx.current_user,
+                session_id=ctx.session_id,
+                patch={"image": generated["url"]},
+                replace=False,
+            )
+            reply = "我已经根据上传材料生成了新闻草稿，并为草稿生成了封面图。"
+
+        return TurnResult(
+            reply=reply,
+            intent="material_draft_generation",
+            requires_confirmation=False,
+            pending_action=None,
+            draft=updated_draft,
+            draft_updated=True,
+            tool_debug_records=[],
+            steps=1,
+        )
+
+    def _should_generate_cover_image(self, ctx: TurnContext) -> bool:
+        if not ctx.current_user or not ctx.current_draft:
+            return False
+        return self._has_cover_image_intent(ctx.clean_message)
+
+    async def _generate_cover_image_for_current_draft(self, ctx: TurnContext) -> TurnResult:
+        if not ctx.current_draft:
+            return TurnResult(
+                reply="当前没有可用于生成配图的草稿，请先生成或整理一篇新闻草稿。",
+                intent="cover_image_no_draft",
+                draft=None,
+                draft_updated=False,
+                steps=1,
+            )
+
+        draft_payload = ctx.current_draft.model_dump(mode="json", by_alias=True)
+        if not (draft_payload.get("title") or "").strip():
+            return TurnResult(
+                reply="当前草稿缺少标题，暂时无法生成封面图。请先完善草稿标题。",
+                intent="cover_image_missing_title",
+                draft=ctx.current_draft,
+                draft_updated=False,
+                steps=1,
+            )
+
+        generated = await self.cover_image_service.generate_for_draft(draft=draft_payload)
+        updated_draft = await self.agent_draft_service.update_current_draft(
+            current_user=ctx.current_user,
+            session_id=ctx.session_id,
+            patch={"image": generated["url"]},
+            replace=False,
+        )
+        return TurnResult(
+            reply="我已经根据当前草稿生成了封面图，并更新到草稿中。",
+            intent="cover_image_generation",
+            draft=updated_draft,
+            draft_updated=True,
+            steps=1,
+        )
+
     async def _run_react_fallback(self, ctx: TurnContext) -> TurnResult:
         """Run ReAct runtime and handle confirmation rebuild."""
+        if self._should_generate_cover_image(ctx):
+            return await self._generate_cover_image_for_current_draft(ctx)
+        if self._should_generate_draft_from_materials(ctx):
+            return await self._generate_material_draft(ctx)
+
         memory_result = await self.agent_memory_manager.build_memory_context(
             session_store=ctx.session_store,
             session_id=ctx.session_id,
@@ -396,6 +566,7 @@ class AgentService:
             user_message=ctx.clean_message,
             context_messages=ctx.history_before,
             memory_context=memory_result["memory_context"] or None,
+            multimodal_context=ctx.multimodal_context,
             run_id=ctx.run_id,
             session_id=ctx.session_id,
             user_id=ctx.user_id,
@@ -431,6 +602,10 @@ class AgentService:
         )
 
     async def _maybe_run_complex_task(self, ctx: TurnContext) -> TurnResult | None:
+        if self._should_generate_cover_image(ctx):
+            return None
+        if self._should_generate_draft_from_materials(ctx):
+            return None
         if not self.complex_task_router.should_evaluate(ctx.clean_message):
             return None
 
@@ -502,6 +677,7 @@ class AgentService:
             session_id: str | None,
             message: str,
             current_user: User | None = None,
+            attachments: list[Any] | None = None,
     ) -> AgentChatResponse:
         clean_message = message.strip()
 
@@ -509,7 +685,7 @@ class AgentService:
             return self.build_login_required_response(session_id)
 
         async with AsyncSessionLocal() as db:
-            ctx = await self._prepare_turn(db, session_id, clean_message, current_user)
+            ctx = await self._prepare_turn(db, session_id, clean_message, current_user, attachments)
             result = await self._maybe_run_complex_task(ctx) or await self._run_react_fallback(ctx)
             return await self._finalize_turn_response(ctx, result)
 
@@ -520,6 +696,7 @@ class AgentService:
             session_id: str | None,
             message: str,
             current_user: User | None = None,
+            attachments: list[Any] | None = None,
     ):
         clean_message = message.strip()
 
@@ -538,7 +715,7 @@ class AgentService:
             return
 
         async with AsyncSessionLocal() as db:
-            ctx = await self._prepare_turn(db, session_id, clean_message, current_user)
+            ctx = await self._prepare_turn(db, session_id, clean_message, current_user, attachments)
 
             complex_result = await self._maybe_run_complex_task(ctx)
             if complex_result is not None:
@@ -546,6 +723,32 @@ class AgentService:
                 for i in range(0, len(complex_result.reply), 12):
                     yield ("message_chunk", {"delta": complex_result.reply[i:i + 12]})
                 response = await self._finalize_turn_response(ctx, complex_result)
+                yield ("message_end", {
+                    "code": 200,
+                    "message": "新闻智能助手回复成功",
+                    "data": response,
+                })
+                return
+
+            if self._should_generate_cover_image(ctx):
+                cover_result = await self._generate_cover_image_for_current_draft(ctx)
+                yield ("message_start", {"sessionId": ctx.session_id})
+                for i in range(0, len(cover_result.reply), 12):
+                    yield ("message_chunk", {"delta": cover_result.reply[i:i + 12]})
+                response = await self._finalize_turn_response(ctx, cover_result)
+                yield ("message_end", {
+                    "code": 200,
+                    "message": "新闻智能助手回复成功",
+                    "data": response,
+                })
+                return
+
+            if self._should_generate_draft_from_materials(ctx):
+                material_result = await self._generate_material_draft(ctx)
+                yield ("message_start", {"sessionId": ctx.session_id})
+                for i in range(0, len(material_result.reply), 12):
+                    yield ("message_chunk", {"delta": material_result.reply[i:i + 12]})
+                response = await self._finalize_turn_response(ctx, material_result)
                 yield ("message_end", {
                     "code": 200,
                     "message": "新闻智能助手回复成功",
@@ -570,6 +773,7 @@ class AgentService:
                 user_message=ctx.clean_message,
                 context_messages=ctx.history_before,
                 memory_context=memory_result["memory_context"] or None,
+                multimodal_context=ctx.multimodal_context,
                 run_id=ctx.run_id,
                 session_id=ctx.session_id,
                 user_id=ctx.user_id,

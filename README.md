@@ -438,9 +438,11 @@ RabbitMQ 用于解耦异步通知链路：
 - `AGENT_MEMORY_RECENT_MESSAGES`
 - `AGENT_SESSION_STORE_BACKEND`
 
-LangChain / LangGraph 相关依赖见：
+部署相关文件见：
 
-- `requirements-langchain.txt`
+- `requirements.txt`
+- `docker-compose.prod.yml`
+- `deploy/baota-docker.md`
 
 ---
 
@@ -448,17 +450,10 @@ LangChain / LangGraph 相关依赖见：
 
 ## 11.1 安装依赖
 
-建议先创建虚拟环境后安装项目依赖。项目仓库当前没有完整统一的 `requirements.txt`，但 LangChain 相关新增依赖已经单独整理在：
-
-```text
-requirements-langchain.txt
-```
-
-你至少需要安装：
+建议先创建虚拟环境后安装项目依赖。项目仓库已经补齐统一依赖文件：
 
 ```powershell
-pip install fastapi uvicorn sqlalchemy aiomysql redis aio-pika pydantic python-dotenv openai
-pip install -r requirements-langchain.txt
+pip install -r requirements.txt
 ```
 
 ## 11.2 初始化 Agent 相关表
@@ -480,6 +475,12 @@ python scripts/init_agent_tool_call_log_tables.py
 
 > 说明：业务主表的初始化不在本 README 中展开，默认你已有新闻业务数据库基础表。
 
+如果你需要一次性初始化当前仓库涉及的业务表、Agent 表以及复杂任务扩展列，可直接执行：
+
+```powershell
+python scripts/init_all_tables.py
+```
+
 ## 11.3 启动 HTTP 服务
 
 ```powershell
@@ -499,6 +500,17 @@ uvicorn main:app --reload
 ```powershell
 python mq/consumer.py
 ```
+
+## 11.5 宝塔 + Docker 部署
+
+仓库已补充容器化部署文件：
+
+- `Dockerfile`
+- `docker-compose.prod.yml`
+- `deploy/nginx/default.conf`
+- `deploy/baota-docker.md`
+
+如果你准备在宝塔上使用 Docker 统一部署 `MySQL / Redis / RabbitMQ / Nginx / FastAPI / MQ Consumer`，优先按 `deploy/baota-docker.md` 执行。
 
 ---
 
@@ -711,4 +723,3 @@ powershell -ExecutionPolicy Bypass -File scripts/run_agent_checks.ps1
 - 上层是 LangChain / LangGraph 驱动的 Agent Runtime
 
 最终形成了一个既能做新闻业务，又能做智能交互、复杂任务编排和内容生产辅助的后端系统。
-
